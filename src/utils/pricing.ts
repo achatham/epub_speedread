@@ -10,10 +10,9 @@ export interface ModelPricing {
 }
 
 export const GEMINI_PRICING: Record<string, ModelPricing> = {
-  // Promotional pricing through 2026-12-31; reverts to $1.50 in / $7.50 out on 2027-01-01.
-  "gemini-3.7-flash": {
-    input: { text: 0.75 },
-    output: { text: 3.75 } // Includes thinking tokens
+  "gemini-4-hydrogen": {
+    input: { text: 1.50 },
+    output: { text: 7.50 } // Includes thinking tokens
   },
   "gemini-3.1-flash-lite-image": {
     input: { text: 0.25 },
@@ -24,6 +23,11 @@ export const GEMINI_PRICING: Record<string, ModelPricing> = {
     output: { audio: 20.00 }
   },
   // Legacy models, kept so previously recorded usage still prices correctly.
+  // Promotional pricing through 2026-12-31; reverts to $1.50 in / $7.50 out on 2027-01-01.
+  "gemini-3.7-flash": {
+    input: { text: 0.75 },
+    output: { text: 3.75 } // Includes thinking tokens
+  },
   "gemini-3.1-flash-image": {
     input: { text: 0.50 },
     output: { text: 60.00 } // Image output tokens, roughly $0.067 for a 1024x1024 image
