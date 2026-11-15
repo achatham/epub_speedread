@@ -1,5 +1,5 @@
-import { render, fireEvent } from '@testing-library/react';
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { render, fireEvent, cleanup } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { PaginatedReaderView } from './PaginatedReaderView';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -26,6 +26,9 @@ class MockResizeObserver {
   disconnect() {}
 }
 window.ResizeObserver = MockResizeObserver as any;
+
+// Without this every earlier test's reader stays mounted on the shared store.
+afterEach(cleanup);
 
 const MOCK_WORDS = Array.from({ length: 200 }, (_, i) => ({
   text: `word${i}`,
@@ -82,7 +85,7 @@ describe('PaginatedReaderView Visual Highlighting', () => {
 
   it('triggers next page on left swipe', () => {
     const mockHandlePlay = vi.fn();
-    const { getAllByTestId } = render(
+    const { getByTestId } = render(
       <PaginatedReaderView
         navigate={vi.fn()}
         handleSetIsPlaying={mockHandlePlay}
@@ -91,7 +94,7 @@ describe('PaginatedReaderView Visual Highlighting', () => {
       />
     );
 
-    const readingArea = getAllByTestId('paginated-reading-area')[0];
+    const readingArea = getByTestId('paginated-reading-area');
 
     // Simulate left swipe (drag from right to left)
     fireEvent.pointerDown(readingArea, { clientX: 300, clientY: 100 });
@@ -113,7 +116,7 @@ describe('PaginatedReaderView Visual Highlighting', () => {
     useReaderStore.setState({ currentIndex: 100 });
 
     const mockHandlePlay = vi.fn();
-    const { getAllByTestId } = render(
+    const { getByTestId } = render(
       <PaginatedReaderView
         navigate={vi.fn()}
         handleSetIsPlaying={mockHandlePlay}
@@ -122,7 +125,7 @@ describe('PaginatedReaderView Visual Highlighting', () => {
       />
     );
 
-    const readingArea = getAllByTestId('paginated-reading-area')[0];
+    const readingArea = getByTestId('paginated-reading-area');
 
     // Simulate right swipe (drag from left to right)
     fireEvent.pointerDown(readingArea, { clientX: 100, clientY: 100 });
@@ -131,7 +134,7 @@ describe('PaginatedReaderView Visual Highlighting', () => {
     fireEvent.click(readingArea);
     expect(mockHandlePlay).not.toHaveBeenCalled();
 
-    // Check if currentIndex decreased (navigatePrevPage should work even with null end)
+    // The reading position follows the page back.
     expect(useReaderStore.getState().currentIndex).toBeLessThan(100);
   });
 });

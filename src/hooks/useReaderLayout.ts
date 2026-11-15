@@ -1,15 +1,40 @@
-import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
+import { useState, useRef, useCallback, useLayoutEffect, type RefObject } from 'react';
 import type { WordData } from '../utils/text-processing';
 import { computePageEndIndex } from '../utils/layout';
 
-/** Space above and below the page text, in px — matches the reader's pt-8. */
-const VERTICAL_PADDING = 32;
+/** Space above the page text, in px — matches the reader's pt-8. */
+const PAGE_PADDING_TOP = 32;
+/** Space kept clear below the page text, in px — matches the reader's pb-16. */
+const PAGE_PADDING_BOTTOM = 64;
+/** Most words ever rendered to measure one page; no page holds more. */
+const MAX_PAGE_WORDS = 800;
+
+interface Section {
+  startIndex: number;
+  label: string;
+}
+
+/**
+ * What the reading area is showing, as the half-open word range [start, end).
+ *
+ * - `page` with a null `end` is a page whose start is decided but whose extent
+ *   still has to be measured from the DOM (forwards from `start`). `maxEnd`
+ *   stops it short of text the reader is about to see on the next page.
+ * - `backward` is a page whose *end* is decided — a turn back from the page
+ *   that starts there — and whose start is still to be measured, by rendering
+ *   the run of text leading up to `end` and seeing how much of its tail fits.
+ */
+type PageLayout =
+  | { kind: 'page'; start: number; end: number | null; maxEnd?: number }
+  | { kind: 'backward'; end: number; floor: number; renderStart: number };
 
 interface UseReaderLayoutProps {
+  /** The element the page text is rendered into (and measured in). */
+  pageRef: RefObject<HTMLDivElement | null>;
   currentIndex: number;
   isPlaying: boolean;
   words: WordData[];
-  sections: { startIndex: number; label: string }[];
+  sections: Section[];
   areaDims: { w: number; h: number } | null;
   /** Side margin of the page, in px — the user-set reading margin. */
   horizontalPadding: number;
@@ -19,7 +44,69 @@ interface UseReaderLayoutProps {
   setCurrentIndex: (idx: number) => void;
 }
 
+/** The [start, end) word range of the chapter holding `index`. */
+function chapterBounds(sections: Section[], wordCount: number, index: number) {
+  let chapter = -1;
+  for (let i = 0; i < sections.length; i++) {
+    if (sections[i].startIndex <= index) chapter = i;
+    else break;
+  }
+  return {
+    start: chapter >= 0 ? sections[chapter].startIndex : 0,
+    end: chapter >= 0 && chapter + 1 < sections.length ? sections[chapter + 1].startIndex : wordCount,
+  };
+}
+
+/**
+ * The box of the word itself. A word that wrapped leaves its leading space
+ * behind on the line above, so only the last fragment says where the word is.
+ */
+function wordRect(span: Element): DOMRect {
+  const rects = span.getClientRects();
+  return rects.length > 0 ? rects[rects.length - 1] : span.getBoundingClientRect();
+}
+
+function startsBlock(span: Element): boolean {
+  return !span.previousElementSibling?.hasAttribute('data-word-idx');
+}
+
+/**
+ * Given the rendered run of words that ends where a page must end, finds the
+ * earliest word that can start that page: the first word of the highest line
+ * that still leaves the last word inside the page. Returns an offset into
+ * `spans`.
+ */
+function measurePageStart(spans: Element[], available: number, lineHeight: number): number {
+  const rects: (DOMRect | undefined)[] = new Array(spans.length);
+  const rectAt = (i: number) => (rects[i] ??= wordRect(spans[i]));
+
+  const last = spans.length - 1;
+  const bottom = rectAt(last).bottom;
+  // Even if not one whole line fits, a page turn must still move.
+  let best = last;
+
+  for (let i = last; i >= 0; i--) {
+    const rect = rectAt(i);
+    const blockStart = startsBlock(spans[i]);
+    const lineStart = i === 0 || blockStart || rect.top - rectAt(i - 1).top > rect.height / 2;
+    if (!lineStart) continue;
+
+    let top: number;
+    if (blockStart && spans[i].parentElement) {
+      // A paragraph that opens the page keeps its top margin.
+      const block = spans[i].parentElement!;
+      top = block.getBoundingClientRect().top - (parseFloat(getComputedStyle(block).marginTop) || 0);
+    } else {
+      top = rect.top - Math.max(0, (lineHeight - rect.height) / 2);
+    }
+    if (bottom - top > available + 0.5) break;
+    best = i;
+  }
+  return best;
+}
+
 export function useReaderLayout({
+  pageRef,
   currentIndex,
   isPlaying,
   words,
@@ -29,138 +116,148 @@ export function useReaderLayout({
   fontSize,
   fontFamilyStr,
   lineHeight,
-  setCurrentIndex
+  setCurrentIndex,
 }: UseReaderLayoutProps) {
-  const [layoutState, setLayoutState] = useState<{ start: number; end: number | null }>({
-    start: currentIndex,
-    end: null,
-  });
+  const [layout, setLayout] = useState<PageLayout>({ kind: 'page', start: currentIndex, end: null });
 
-  const historyRef = useRef<number[]>([]);
-  const expectedIndexRef = useRef<number>(currentIndex);
+  // Pages the reader has turned past, most recent last, so that turning back
+  // retraces exactly the pages they saw. An entry is only trusted if it ends
+  // where the page on screen starts, so a seek needs no bookkeeping here.
+  const historyRef = useRef<{ start: number; end: number }[]>([]);
 
-  const prevIsPlayingRef = useRef(isPlaying);
-
-  useEffect(() => {
-    if (currentIndex !== expectedIndexRef.current) {
-      historyRef.current = [];
-      expectedIndexRef.current = currentIndex;
-    }
-  }, [currentIndex]);
-
-  const isPageValid = layoutState.start <= currentIndex && (layoutState.end === null || currentIndex < layoutState.end);
-
-  useEffect(() => {
-    setLayoutState(prev => ({ start: prev.start, end: null }));
-  }, [areaDims?.w, areaDims?.h, horizontalPadding, fontSize, fontFamilyStr, lineHeight]);
-
-  // Synchronous reset for layout coordination
+  // Anything that changes how much fits on a page voids every measured extent.
   useLayoutEffect(() => {
-    if (!isPlaying) {
-        let activeChapterIdxLocal = -1;
-        for (let i = 0; i < sections.length; i++) {
-          if (sections[i].startIndex <= currentIndex) activeChapterIdxLocal = i;
-          else break;
-        }
-        const chapterStart = activeChapterIdxLocal !== -1 ? sections[activeChapterIdxLocal].startIndex : 0;
-        const nextChapterStart = activeChapterIdxLocal !== -1 && activeChapterIdxLocal + 1 < sections.length ? sections[activeChapterIdxLocal + 1].startIndex : words.length;
-        let desiredStart = currentIndex;
-        if (currentIndex > chapterStart) {
-          if (!areaDims || areaDims.w <= 0 || areaDims.h <= 0) {
-            desiredStart = Math.max(chapterStart, currentIndex - 40);
-          } else {
-            const effectiveHeight = Math.max(lineHeight, areaDims.h - VERTICAL_PADDING * 2 - lineHeight);
-            const targetHalfHeight = effectiveHeight / 2;
-            const estimatedStart = Math.max(chapterStart, currentIndex - 400);
-            
-            let curr = estimatedStart;
-            while (curr < currentIndex) {
-              const next = computePageEndIndex(words, curr, areaDims.w - horizontalPadding * 2, targetHalfHeight, fontSize, fontFamilyStr, nextChapterStart);
-              if (next >= currentIndex || next === curr) {
-                break;
-              }
-              curr = next;
-            }
-            desiredStart = curr;
-          }
-        }
-        
-        const justPaused = prevIsPlayingRef.current && !isPlaying;
-        if (layoutState.start !== desiredStart && (justPaused || expectedIndexRef.current !== currentIndex)) {
-           setLayoutState({ start: desiredStart, end: null });
-        }
-    }
-    prevIsPlayingRef.current = isPlaying;
-  }, [isPlaying, layoutState.start, currentIndex, sections, areaDims, horizontalPadding, lineHeight, fontSize, fontFamilyStr, words]);
+    historyRef.current = [];
+    setLayout(prev => (prev.kind === 'page' && prev.end !== null
+      ? { kind: 'page', start: prev.start, end: null }
+      : prev));
+  }, [areaDims?.w, areaDims?.h, horizontalPadding, fontSize, fontFamilyStr, lineHeight, words]);
 
-  const navigateNextPage = useCallback(() => {
-    if (layoutState.end !== null && layoutState.end < words.length) {
-      historyRef.current.push(layoutState.start);
-      expectedIndexRef.current = layoutState.end;
-      setCurrentIndex(layoutState.end);
-      setLayoutState({ start: layoutState.end, end: null });
-    }
-  }, [layoutState.start, layoutState.end, words.length, setCurrentIndex]);
+  // Keep the page on the reading position. The position moves without a page
+  // turn when RSVP runs, when the menu or read-aloud seeks, and when progress
+  // arrives from another device; the page only moves if that left it behind.
+  const wasPlayingRef = useRef(isPlaying);
+  const wantsContextRef = useRef(false);
+  useLayoutEffect(() => {
+    if (wasPlayingRef.current && !isPlaying) wantsContextRef.current = true;
+    wasPlayingRef.current = isPlaying;
+    if (isPlaying || layout.kind !== 'page') return;
 
-  const navigatePrevPage = useCallback(() => {
-    if (currentIndex === 0) return;
-    
-    let activeChapterIdx = -1;
-    for (let i = 0; i < sections.length; i++) {
-      if (sections[i].startIndex <= currentIndex) activeChapterIdx = i;
-      else break;
-    }
-    
-    const chapterStart = sections[activeChapterIdx]?.startIndex ?? 0;
-    const nextChapterStart = activeChapterIdx !== -1 && activeChapterIdx + 1 < sections.length ? sections[activeChapterIdx + 1].startIndex : words.length;
-    if (!areaDims || areaDims.w <= 0 || areaDims.h <= 0) {
-      const prev = Math.max(chapterStart, currentIndex - 1);
-      expectedIndexRef.current = prev;
-      setCurrentIndex(prev);
+    const onPage = currentIndex >= layout.start && (layout.end === null || currentIndex < layout.end);
+    if (onPage) {
+      if (layout.end !== null) wantsContextRef.current = false;
       return;
     }
 
-    let targetIndex = 0;
-    if (historyRef.current.length > 0) {
-      targetIndex = historyRef.current.pop()!;
-    } else {
-      let anchor = chapterStart;
-      if (currentIndex === chapterStart && activeChapterIdx > 0) {
-        anchor = sections[activeChapterIdx - 1]?.startIndex ?? 0;
+    let start = currentIndex;
+    if (wantsContextRef.current) {
+      // Coming out of RSVP the reader stopped mid-thought, so show what led up
+      // to the word: put it about half a page down rather than at the top.
+      wantsContextRef.current = false;
+      const chapter = chapterBounds(sections, words.length, currentIndex);
+      if (currentIndex > chapter.start) {
+        if (!areaDims || areaDims.w <= 0 || areaDims.h <= 0) {
+          start = Math.max(chapter.start, currentIndex - 40);
+        } else {
+          const halfPage = Math.max(lineHeight, areaDims.h - PAGE_PADDING_TOP * 2 - lineHeight) / 2;
+          // Step from a paragraph start so each step lands on a real line start.
+          start = Math.max(chapter.start, currentIndex - 400);
+          while (start > chapter.start && !words[start].isParagraphStart) start--;
+          while (start < currentIndex) {
+            const next = computePageEndIndex(words, start, areaDims.w - horizontalPadding * 2, halfPage, fontSize, fontFamilyStr, chapter.end);
+            if (next >= currentIndex || next === start) break;
+            start = next;
+          }
+        }
       }
+    } else if (layout.end === currentIndex) {
+      // Read-aloud walked off the bottom of the page: that is a page turn.
+      historyRef.current.push({ start: layout.start, end: layout.end });
+    }
+    setLayout({ kind: 'page', start, end: null });
+  }, [isPlaying, layout, currentIndex, sections, areaDims, horizontalPadding, lineHeight, fontSize, fontFamilyStr, words]);
 
-      const estimatedStart = Math.max(anchor, currentIndex - 800);
-      let curr = estimatedStart;
-      const effectiveHeight = Math.max(lineHeight, areaDims.h - VERTICAL_PADDING * 2 - lineHeight);
+  // Measure whichever edge of the page is still undecided, from the real DOM.
+  useLayoutEffect(() => {
+    if (isPlaying) return;
+    const inner = pageRef.current;
+    if (!inner || !areaDims || areaDims.w === 0 || areaDims.h === 0) return;
+    if (layout.kind === 'page' && layout.end !== null) return;
 
-      while (curr < currentIndex) {
-        const next = computePageEndIndex(words, curr, areaDims.w - horizontalPadding * 2, effectiveHeight, fontSize, fontFamilyStr, nextChapterStart);
-        if (next >= currentIndex || next === curr) {
+    const spans = Array.from(inner.querySelectorAll('span[data-word-idx]'));
+    if (spans.length === 0) return;
+    const pageRect = inner.getBoundingClientRect();
+
+    if (layout.kind === 'page') {
+      const limit = pageRect.bottom - PAGE_PADDING_BOTTOM;
+      let fits = spans.length;
+      for (let i = 0; i < spans.length; i++) {
+        const rect = spans[i].getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > limit) {
+          fits = i;
           break;
         }
-        curr = next;
       }
-
-      if (curr >= currentIndex) {
-        curr = Math.max(anchor, currentIndex - 200); 
-      }
-      targetIndex = curr;
-
-      if (targetIndex >= anchor && targetIndex <= anchor + Math.floor((currentIndex - targetIndex) / 2)) {
-        targetIndex = anchor;
-        historyRef.current = []; 
-      }
+      const end = Math.min(
+        layout.start + Math.max(1, fits),
+        // A page never runs on into the next chapter.
+        chapterBounds(sections, words.length, layout.start).end,
+        layout.maxEnd ?? words.length,
+      );
+      setLayout({ ...layout, end });
+      return;
     }
 
-    expectedIndexRef.current = targetIndex;
-    setCurrentIndex(targetIndex);
-    setLayoutState({ start: targetIndex, end: null });
-  }, [currentIndex, areaDims, horizontalPadding, sections, setCurrentIndex, words, fontSize, fontFamilyStr, lineHeight]);
+    const available = (pageRect.height || areaDims.h) - PAGE_PADDING_TOP - PAGE_PADDING_BOTTOM;
+    let start = layout.renderStart + measurePageStart(spans, available, lineHeight);
+    // Don't strand a few lines on a page of their own at the top of a chapter:
+    // open on the chapter start instead and let the page run as far as it goes.
+    if (start - layout.floor <= (layout.end - start) / 2) start = layout.floor;
 
+    setCurrentIndex(start);
+    setLayout({ kind: 'page', start, end: null, maxEnd: layout.end });
+  }, [isPlaying, layout, areaDims, lineHeight, sections, words, pageRef, setCurrentIndex]);
+
+  const navigateNextPage = useCallback(() => {
+    if (layout.kind !== 'page' || layout.end === null || layout.end >= words.length) return;
+    historyRef.current.push({ start: layout.start, end: layout.end });
+    setCurrentIndex(layout.end);
+    setLayout({ kind: 'page', start: layout.end, end: null });
+  }, [layout, words.length, setCurrentIndex]);
+
+  const navigatePrevPage = useCallback(() => {
+    // Always relative to the page on screen, not the reading position — which
+    // sits mid-page after RSVP, where "a page back from here" is half a page.
+    if (layout.kind !== 'page' || layout.start <= 0) return;
+    const target = layout.start;
+
+    const seen = historyRef.current.pop();
+    if (seen && seen.end === target) {
+      setCurrentIndex(seen.start);
+      setLayout({ kind: 'page', start: seen.start, end: seen.end });
+      return;
+    }
+    historyRef.current = [];
+
+    // From the top of a chapter this is the chapter before.
+    const floor = chapterBounds(sections, words.length, target - 1).start;
+    let renderStart = Math.max(floor, target - MAX_PAGE_WORDS);
+    // Lines only break where the page will break them if the paragraph is whole.
+    while (renderStart > floor && !words[renderStart].isParagraphStart) renderStart--;
+    setLayout({ kind: 'backward', end: target, floor, renderStart });
+  }, [layout, sections, words, setCurrentIndex]);
+
+  const isMeasuring = layout.kind !== 'page' || layout.end === null;
   return {
-    layoutState,
-    setLayoutState,
-    isPageValid,
+    /** The words to draw: the page, or the run being measured to find it. */
+    renderStart: layout.kind === 'page' ? layout.start : layout.renderStart,
+    renderEnd: layout.kind === 'page' && layout.end === null
+      ? Math.min(words.length, layout.start + MAX_PAGE_WORDS)
+      : layout.end!,
+    /** Where the page on screen ends, once known. */
+    pageEnd: isMeasuring ? null : layout.end,
+    isMeasuring,
+    canGoPrev: layout.kind !== 'page' || layout.start > 0,
     navigateNextPage,
     navigatePrevPage,
   };

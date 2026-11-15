@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback } from 'react';
 import { ChevronLeft, ChevronRight, FoldHorizontal, Pause, Play, UnfoldHorizontal } from 'lucide-react';
 
 import { ReaderMenu } from './ReaderMenu';
@@ -140,12 +140,15 @@ export function PaginatedReaderView({
   const lineHeight = Math.round(fontSize * 1.5);
 
   const {
-    layoutState,
-    setLayoutState,
-    isPageValid,
+    renderStart,
+    renderEnd,
+    pageEnd: pageEndIndex,
+    isMeasuring,
+    canGoPrev,
     navigateNextPage,
     navigatePrevPage,
   } = useReaderLayout({
+    pageRef: innerRef,
     currentIndex,
     isPlaying,
     words,
@@ -168,40 +171,6 @@ export function PaginatedReaderView({
   const chapterStart = sections[activeChapterIdx]?.startIndex || 0;
   const nextChapterStart = sections[activeChapterIdx + 1]?.startIndex || words.length;
 
-  useLayoutEffect(() => {
-    if (isPlaying) return;
-
-    if (layoutState.end !== null) return;
-    if (!areaDims || areaDims.w === 0 || areaDims.h === 0) return;
-    if (!innerRef.current) return;
-
-    const rect = innerRef.current.getBoundingClientRect();
-    const limit = rect.bottom - 64; 
-
-    const spans = innerRef.current.querySelectorAll('span[data-word-idx]');
-    if (spans.length === 0) return;
-
-    let firstOverflow = spans.length; 
-
-    for (let i = 0; i < spans.length; i++) {
-      const spanRect = spans[i].getBoundingClientRect();
-      if (spanRect.height > 0 && spanRect.bottom > limit) {
-         firstOverflow = i;
-         break;
-      }
-    }
-
-    if (firstOverflow === 0) {
-       firstOverflow = 1;
-    }
-
-    // Ensure we do not overflow into the next chapter visually
-    const unboundEndIdx = layoutState.start + firstOverflow;
-    const endIdx = Math.min(unboundEndIdx, nextChapterStart);
-    
-    setLayoutState(prev => ({ start: prev.start, end: endIdx }));
-  }, [layoutState, currentIndex, areaDims, words, isPlaying, isPageValid, setLayoutState, nextChapterStart]);
-
   // Progress
   const bookProgress = effectiveTotalWords > 0
     ? Math.min(100, (currentIndex / effectiveTotalWords) * 100)
@@ -212,13 +181,7 @@ export function PaginatedReaderView({
     ? Math.min(100, ((currentIndex - chapterStart) / chapterLength) * 100)
     : 0;
 
-  // pageEndIndex matches layoutState.end exactly because we measure from layoutState.start
-  const pageEndIndex = layoutState.end;
-  const isMeasuring = pageEndIndex === null;
-
-  // For rendering, we always want to show something; 800 is a safe upper bound for layout.
-  const renderEndIndex = pageEndIndex ?? Math.min(words.length, layoutState.start + 800);
-  const pageWords = words.slice(layoutState.start, renderEndIndex);
+  const pageWords = words.slice(renderStart, renderEnd);
 
   // Keyboard navigation
   useEffect(() => {
@@ -577,7 +540,7 @@ export function PaginatedReaderView({
               theme,
               faces: faceFamilies(fontFamily),
               highlightIndex: currentIndex,
-            }, layoutState.start)}
+            }, renderStart)}
           </div>
         )}
 
@@ -586,7 +549,7 @@ export function PaginatedReaderView({
             div so `querySelector('div')` still finds the page body. */}
         {!isPlaying && (
           <>
-            {currentIndex > 0 && (
+            {canGoPrev && (
               <div
                 data-testid="page-tap-prev"
                 aria-hidden="true"
@@ -685,9 +648,9 @@ export function PaginatedReaderView({
           <div className="flex items-center justify-between">
             <button
               onClick={navigatePrevPage}
-              disabled={currentIndex === 0}
+              disabled={!canGoPrev}
               className={`flex items-center gap-1 px-3 py-2 rounded-lg border text-sm font-medium transition-all
-                ${currentIndex === 0 ? 'opacity-30 cursor-not-allowed' : 'hover:opacity-80 active:scale-95'}
+                ${!canGoPrev ? 'opacity-30 cursor-not-allowed' : 'hover:opacity-80 active:scale-95'}
                 ${borderColor}`}
               aria-label="Previous page"
             >

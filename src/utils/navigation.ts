@@ -22,59 +22,41 @@ export function calculateNavigationTarget(
       targetIndex = currentSection.startIndex;
       break;
     }
+    // Stepping back from the very start of a sentence or paragraph goes to the
+    // one before; from anywhere inside it, to its own start.
     case 'prev-paragraph':
-      if (words[currentIndex].isParagraphStart) {
-        for (let i = currentIndex - 1; i >= 0; i--) {
-          if (words[i].isParagraphStart) {
-            targetIndex = i;
-            break;
-          }
-        }
-      } else {
-        for (let i = currentIndex; i >= 0; i--) {
-          if (words[i].isParagraphStart) {
-            targetIndex = i;
-            break;
-          }
-        }
-      }
+      targetIndex = findStart(currentIndex, words, 'isParagraphStart', -1);
       break;
     case 'prev-sentence':
-      if (words[currentIndex].isSentenceStart) {
-        for (let i = currentIndex - 1; i >= 0; i--) {
-          if (words[i].isSentenceStart) {
-            targetIndex = i;
-            break;
-          }
-        }
-      } else {
-        for (let i = currentIndex; i >= 0; i--) {
-          if (words[i].isSentenceStart) {
-            targetIndex = i;
-            break;
-          }
-        }
-      }
+      targetIndex = findStart(currentIndex, words, 'isSentenceStart', -1);
       break;
     case 'next-paragraph':
-      for (let i = currentIndex + 1; i < words.length; i++) {
-        if (words[i].isParagraphStart) {
-          targetIndex = i;
-          break;
-        }
-      }
+      targetIndex = findStart(currentIndex, words, 'isParagraphStart', 1);
       break;
     case 'next-sentence':
-      for (let i = currentIndex + 1; i < words.length; i++) {
-        if (words[i].isSentenceStart) {
-          targetIndex = i;
-          break;
-        }
-      }
+      targetIndex = findStart(currentIndex, words, 'isSentenceStart', 1);
       break;
   }
 
   return Math.max(0, Math.min(words.length - 1, targetIndex));
+}
+
+/**
+ * The nearest sentence/paragraph start strictly after `from` (direction 1), or
+ * at-or-before it (direction -1) — skipping `from` itself when it is already a
+ * start, so that repeated steps back keep moving. Stays put if there is none.
+ */
+function findStart(
+  from: number,
+  words: WordData[],
+  flag: 'isSentenceStart' | 'isParagraphStart',
+  direction: 1 | -1
+): number {
+  const first = direction === 1 || words[from][flag] ? from + direction : from;
+  for (let i = first; i >= 0 && i < words.length; i += direction) {
+    if (words[i][flag]) return i;
+  }
+  return from;
 }
 
 export function findSentenceStart(currentIndex: number, words: WordData[]): number {
