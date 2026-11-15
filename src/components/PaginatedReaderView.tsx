@@ -38,6 +38,11 @@ const EDGE_TAP_WIDTH = 'clamp(56px, 14%, 140px)';
 /** How far a drag must travel horizontally before it counts as a page swipe. */
 const SWIPE_THRESHOLD_PX = 50;
 
+/** How long a press on a word must be held to pick it as the place to read from. */
+const LONG_PRESS_MS = 450;
+/** A finger that wanders further than this is dragging, not pressing. */
+const LONG_PRESS_SLOP_PX = 10;
+
 /**
  * A book that switches font family mid-page is marking something — in Children
  * of Strife, `span.special` sets one character's speech in sans-serif so you
@@ -59,7 +64,8 @@ export function PaginatedReaderView({
   const { 
     words, currentIndex, realEndIndex, furthestIndex, 
     setCurrentIndex, sections, bookTitle, 
-    isPlaying, setIsHoldPaused, isChapterBreak 
+    isPlaying, setIsHoldPaused, isChapterBreak,
+    pickedIndex, setPickedIndex
   } = useReaderStore();
   const {
     theme, fontFamily, paginatedFontSize: fontSize, paginatedMargin: margin,
@@ -71,6 +77,7 @@ export function PaginatedReaderView({
   const swipeStartXRef = useRef<number | null>(null);
   const swipeStartYRef = useRef<number | null>(null);
   const isSwipingRef = useRef<boolean>(false);
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
 
   const effectiveTotalWords = words.length;
 
@@ -264,11 +271,55 @@ export function PaginatedReaderView({
     }
   };
 
+  const cancelLongPress = useCallback(() => {
+    if (longPressRef.current) clearTimeout(longPressRef.current.timer);
+    longPressRef.current = null;
+  }, []);
+  useEffect(() => cancelLongPress, [cancelLongPress, isPlaying]);
+
+  /**
+   * Long-pressing a word makes it the reading position, so the next tap starts
+   * RSVP from exactly there. The word is found by geometry rather than from
+   * the event target: the edge tap strips lie over the text, and a finger
+   * usually lands in the gap between two lines rather than on the glyphs.
+   */
+  const pickWordAt = (x: number, y: number) => {
+    longPressRef.current = null;
+    const spans = innerRef.current?.querySelectorAll('span[data-word-idx]') ?? [];
+    let picked = -1;
+    let pickedDistance = lineHeight;
+    for (const span of spans) {
+      for (const rect of span.getClientRects()) {
+        const dx = Math.max(rect.left - x, 0, x - rect.right);
+        const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+        const distance = Math.hypot(dx, dy);
+        if (distance < pickedDistance) {
+          pickedDistance = distance;
+          picked = Number(span.getAttribute('data-word-idx'));
+        }
+      }
+    }
+    if (picked < 0) return;
+
+    setCurrentIndex(picked);
+    setPickedIndex(picked);
+    // The press is spent: lifting the finger must not swipe or start playback.
+    swipeStartXRef.current = null;
+    swipeStartYRef.current = null;
+    isSwipingRef.current = true;
+    navigator.vibrate?.(15);
+  };
+
   const handlePaginatedPointerDown = (e: React.PointerEvent) => {
     if (isPlaying) return;
     swipeStartXRef.current = e.clientX;
     swipeStartYRef.current = e.clientY;
     isSwipingRef.current = false;
+
+    cancelLongPress();
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const { clientX: x, clientY: y } = e;
+    longPressRef.current = { x, y, timer: window.setTimeout(() => pickWordAt(x, y), LONG_PRESS_MS) };
   };
 
   /**
@@ -296,16 +347,20 @@ export function PaginatedReaderView({
   };
 
   const handlePaginatedPointerMove = (e: React.PointerEvent) => {
+    const press = longPressRef.current;
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelLongPress();
     trySwipe(e.clientX, e.clientY);
   };
 
   const handlePaginatedPointerUp = (e: React.PointerEvent) => {
+    cancelLongPress();
     trySwipe(e.clientX, e.clientY);
     swipeStartXRef.current = null;
     swipeStartYRef.current = null;
   };
 
   const handlePaginatedPointerCancel = (e: React.PointerEvent) => {
+    cancelLongPress();
     // Last resort: the browser took the gesture before any move of ours landed.
     trySwipe(e.clientX, e.clientY);
     swipeStartXRef.current = null;
@@ -313,8 +368,8 @@ export function PaginatedReaderView({
   };
 
   /**
-   * A tap only counts if it isn't the click that trails a swipe, and isn't the
-   * click that trails the press which just paused RSVP. Both would otherwise
+   * A tap only counts if it isn't the click that trails a swipe or a long
+   * press, and isn't the click that trails the press which just paused RSVP. Both would otherwise
    * turn a page (or restart playback) the moment the finger lifts.
    */
   const consumeTap = () => {
@@ -524,8 +579,10 @@ export function PaginatedReaderView({
         ) : (
           <div
             ref={innerRef}
-            className="h-full w-full pt-8 pb-16 overflow-hidden"
+            // Unselectable, or holding a word would start a text selection.
+            className="h-full w-full pt-8 pb-16 overflow-hidden select-none"
             style={{
+              WebkitTouchCallout: 'none',
               paddingLeft: `${margin}px`,
               paddingRight: `${margin}px`,
               fontSize: `${fontSize}px`,
@@ -540,6 +597,7 @@ export function PaginatedReaderView({
               theme,
               faces: faceFamilies(fontFamily),
               highlightIndex: currentIndex,
+              isHighlightPicked: pickedIndex === currentIndex,
             }, renderStart)}
           </div>
         )}
@@ -693,6 +751,12 @@ export function PaginatedReaderView({
 
 const HIGHLIGHT_CLASS =
   'underline decoration-red-500/50 dark:decoration-red-400/50 decoration-2 underline-offset-4';
+/** Added to the highlight while it marks a word the reader picked by hand. */
+const PICKED_CLASS: Record<Theme, string> = {
+  light: 'rounded bg-red-500/15',
+  dark: 'rounded bg-red-400/20',
+  bedtime: 'rounded bg-amber-700/25',
+};
 
 interface PositionedWord {
   word: WordData;
@@ -704,6 +768,8 @@ interface RenderContext {
   /** Font stacks for runs the book set in a different family */
   faces: Record<GenericFamily, string>;
   highlightIndex?: number;
+  /** The highlighted word was long-pressed, so make the mark unmissable. */
+  isHighlightPicked?: boolean;
 }
 
 function renderParagraph(
@@ -713,6 +779,7 @@ function renderParagraph(
   ctx: RenderContext
 ) {
   const { theme, faces, highlightIndex } = ctx;
+  const highlightClass = ctx.isHighlightPicked ? `${HIGHLIGHT_CLASS} ${PICKED_CLASS[theme]}` : HIGHLIGHT_CLASS;
   const isDivider = para.length === 1 && para[0].word.isDivider;
 
   if (isDivider) {
@@ -721,7 +788,7 @@ function renderParagraph(
       <div key={key} className="w-full flex justify-center my-8 opacity-40">
         <span
           data-word-idx={globalIdx}
-          className={`tracking-[0.5em] ${globalIdx === highlightIndex ? HIGHLIGHT_CLASS : ''}`}
+          className={`tracking-[0.5em] ${globalIdx === highlightIndex ? highlightClass : ''}`}
         >
           * * *
         </span>
@@ -760,7 +827,7 @@ function renderParagraph(
       )}
       {para.map(({ word, globalIdx }, wIdx) => {
         const wordClass = [
-          globalIdx === highlightIndex ? HIGHLIGHT_CLASS : '',
+          globalIdx === highlightIndex ? highlightClass : '',
           word.isItalic ? 'italic' : '',
           word.isBold && !style.isHeading ? 'font-bold' : '',
         ].filter(Boolean).join(' ');

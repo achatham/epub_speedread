@@ -12,7 +12,8 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
         isPlaying, setIsPlaying, 
         isHoldPaused, setIsHoldPaused, 
         isChapterBreak, setIsChapterBreak,
-        isReadingAloud, setIsReadingAloud
+        isReadingAloud, setIsReadingAloud,
+        pickedIndex, setPickedIndex
     } = useReaderStore();
     
     const { wpm, rsvpSettings, autoLandscape } = useSettingsStore();
@@ -33,7 +34,12 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
         if (playing && !isPlaying) {
             setPlaybackStartTime(Date.now());
 
-            const nextIndex = getResumeIndex(currentIndex, words, sections, isChapterBreak);
+            // A word the reader picked by hand is where they want to start, so
+            // it is exempt from the rewind-for-context that a resume gets.
+            const nextIndex = pickedIndex === currentIndex
+                ? currentIndex
+                : getResumeIndex(currentIndex, words, sections, isChapterBreak);
+            setPickedIndex(null);
             if (isChapterBreak) setIsChapterBreak(false);
 
             setCurrentIndex(nextIndex);
@@ -70,7 +76,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
             }
         }
         setIsPlaying(playing);
-    }, [isPlaying, currentIndex, words, sections, isChapterBreak, isReadingAloud, autoLandscape, setIsReadingAloud, setCurrentIndex, audioPlayerRef, setIsChapterBreak, setIsHoldPaused, setIsPlaying]);
+    }, [isPlaying, currentIndex, words, sections, isChapterBreak, isReadingAloud, autoLandscape, pickedIndex, setPickedIndex, setIsReadingAloud, setCurrentIndex, audioPlayerRef, setIsChapterBreak, setIsHoldPaused, setIsPlaying]);
 
     const navigate = useCallback((type: NavigationType) => {
         setIsChapterBreak(false);

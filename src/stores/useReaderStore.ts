@@ -9,6 +9,12 @@ interface ReaderState {
   currentIndex: number;
   realEndIndex: number | null;
   furthestIndex: number | null;
+  /**
+   * The word the reader long-pressed to say "start here". RSVP begins on
+   * exactly this word, skipping the usual rewind, for as long as it is still
+   * the reading position.
+   */
+  pickedIndex: number | null;
   
   isPlaying: boolean;
   isHoldPaused: boolean;
@@ -23,6 +29,7 @@ interface ReaderState {
   setCurrentIndex: (index: number | ((prev: number) => number)) => void;
   setRealEndIndex: (index: number | null) => void;
   setFurthestIndex: (index: number | null) => void;
+  setPickedIndex: (index: number | null) => void;
 
   setIsPlaying: (playing: boolean) => void;
   setIsHoldPaused: (paused: boolean) => void;
@@ -41,6 +48,7 @@ export const useReaderStore = create<ReaderState>((set) => ({
   currentIndex: 0,
   realEndIndex: null,
   furthestIndex: null,
+  pickedIndex: null,
 
   isPlaying: false,
   isHoldPaused: false,
@@ -57,6 +65,7 @@ export const useReaderStore = create<ReaderState>((set) => ({
   })),
   setRealEndIndex: (index) => set({ realEndIndex: index }),
   setFurthestIndex: (index) => set({ furthestIndex: index }),
+  setPickedIndex: (index) => set({ pickedIndex: index }),
 
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setIsHoldPaused: (paused) => set({ isHoldPaused: paused }),
@@ -72,6 +81,7 @@ export const useReaderStore = create<ReaderState>((set) => ({
     currentIndex: 0,
     realEndIndex: null,
     furthestIndex: null,
+    pickedIndex: null,
     isPlaying: false,
     isHoldPaused: false,
     isChapterBreak: false,
