@@ -30,6 +30,10 @@ test('upload anon epub, render chapter titles bold and bound appropriately', asy
   // Wait for layout calculation to finish
   await page.waitForTimeout(2000);
 
+  // Page 1 is now the cover image (titlepage.xhtml); advance to the first text page
+  await page.locator('button[aria-label="Next page"]').click();
+  await page.waitForTimeout(200);
+
   // Take a screenshot of Chapter 1
   await expect(page).toHaveScreenshot(['screenshots', 'chapter-1-rendered-epub.png']);
 

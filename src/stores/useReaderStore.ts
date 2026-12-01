@@ -73,19 +73,26 @@ export const useReaderStore = create<ReaderState>((set) => ({
   setIsReadingAloud: (reading) => set({ isReadingAloud: reading }),
   setIsSynthesizing: (synth) => set({ isSynthesizing: synth }),
 
-  resetReader: () => set({
-    currentBookId: null,
-    bookTitle: '',
-    words: [],
-    sections: [],
-    currentIndex: 0,
-    realEndIndex: null,
-    furthestIndex: null,
-    pickedIndex: null,
-    isPlaying: false,
-    isHoldPaused: false,
-    isChapterBreak: false,
-    isReadingAloud: false,
-    isSynthesizing: false,
+  resetReader: () => set((state) => {
+    for (const w of state.words) {
+      if (w.imageSrc?.startsWith('blob:')) {
+        URL.revokeObjectURL(w.imageSrc);
+      }
+    }
+    return {
+      currentBookId: null,
+      bookTitle: '',
+      words: [],
+      sections: [],
+      currentIndex: 0,
+      realEndIndex: null,
+      furthestIndex: null,
+      pickedIndex: null,
+      isPlaying: false,
+      isHoldPaused: false,
+      isChapterBreak: false,
+      isReadingAloud: false,
+      isSynthesizing: false,
+    };
   }),
 }));

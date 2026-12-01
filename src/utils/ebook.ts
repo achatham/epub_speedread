@@ -1,5 +1,5 @@
 import ePub from 'epubjs';
-import { extractWordsFromDoc, extractWordsFromText, type WordData } from './text-processing';
+import { extractWordsFromDoc, extractWordsFromText, type ResolvedImage, type WordData } from './text-processing';
 import { parseCss, resolveDocumentStyles, type CssRule } from './epub-css';
 import { getGeminiApiKey, findRealEndOfBook } from './gemini';
 import { type BookRecord, type FirestoreStorage } from './storage';
@@ -158,6 +158,83 @@ async function readArchiveText(book: any, paths: string[]): Promise<string | nul
   return null;
 }
 
+async function readArchiveBlob(book: any, paths: string[]): Promise<Blob | null> {
+  for (const path of paths) {
+    if (!path) continue;
+    try {
+      const blob = (await book.archive?.getBlob('/' + path))
+        ?? (await book.archive?.getBlob(path));
+      if (blob) return blob;
+    } catch {
+      // try the next candidate
+    }
+  }
+  return null;
+}
+
+async function getBlobImageDimensions(blob: Blob): Promise<{ width?: number; height?: number }> {
+  if (typeof createImageBitmap !== 'function') return {};
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const dims = { width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+    return dims;
+  } catch {
+    return {};
+  }
+}
+
+async function loadChapterImages(
+  book: any,
+  itemBases: string[],
+  doc: Document,
+  cache: Map<string, ResolvedImage | null>
+): Promise<Map<string, ResolvedImage>> {
+  const result = new Map<string, ResolvedImage>();
+  const rawSrcs = new Set<string>();
+
+  for (const img of Array.from(doc.getElementsByTagName('img'))) {
+    const src = img.getAttribute('src')?.trim();
+    if (src) rawSrcs.add(src);
+  }
+  for (const img of Array.from(doc.getElementsByTagName('image'))) {
+    const src = (
+      img.getAttribute('href') ||
+      img.getAttribute('xlink:href') ||
+      img.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+    )?.trim();
+    if (src) rawSrcs.add(src);
+  }
+
+  for (const rawSrc of rawSrcs) {
+    if (/^(data:|blob:|https?:)/i.test(rawSrc)) {
+      result.set(rawSrc, { src: rawSrc });
+      continue;
+    }
+
+    const candidates = itemBases.map(base => resolveHref(base, rawSrc));
+    const key = candidates[0] || rawSrc;
+    let cached = cache.get(key);
+    if (cached === undefined) {
+      const blob = await readArchiveBlob(book, candidates);
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const dims = await getBlobImageDimensions(blob);
+        cached = { src: url, ...dims };
+      } else {
+        console.warn(`[Epub] Could not read image ${key}`);
+        cached = null;
+      }
+      cache.set(key, cached);
+    }
+    if (cached) {
+      result.set(rawSrc, cached);
+    }
+  }
+
+  return result;
+}
+
 /**
  * Reads the stylesheets a chapter links to, plus any inline <style>. Books use
  * CSS classes for meaningful typography — emphasis, a second speaker's font,
@@ -220,6 +297,7 @@ export async function processEpub(
   const hrefToStartIndex: Record<string, number> = {};
   // Every chapter of a book usually links the same stylesheet.
   const cssCache = new Map<string, CssRule[]>();
+  const imageCache = new Map<string, ResolvedImage | null>();
 
   for (let i = 0; i < (spine.length || 0); i++) {
     const item = spine.get(i);
@@ -279,14 +357,20 @@ export async function processEpub(
 
       if (doc) {
         let styles;
+        let images;
+        const bases = [item.canonical, item.href].filter(Boolean) as string[];
         try {
-          const bases = [item.canonical, item.href].filter(Boolean) as string[];
           const rules = await loadChapterCss(book, bases, doc, cssCache);
           if (rules.length > 0) styles = resolveDocumentStyles(doc, rules);
         } catch (e) {
           console.warn(`[Epub] Stylesheet handling failed for ${item.href}`, e);
         }
-        const sectionWords = extractWordsFromDoc(doc, { styles });
+        try {
+          images = await loadChapterImages(book, bases, doc, imageCache);
+        } catch (e) {
+          console.warn(`[Epub] Image loading failed for ${item.href}`, e);
+        }
+        const sectionWords = extractWordsFromDoc(doc, { styles, images });
         if (sectionWords.length > 0) allWords = [...allWords, ...sectionWords];
       } else {
         console.warn(`[Epub] No doc created for ${item.href}. Type of contents: ${typeof contents}`);

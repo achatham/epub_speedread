@@ -299,4 +299,80 @@ describe('extractWordsFromDoc formatting', () => {
       expect(words.find(w => w.text === 'para.')?.paraIndentEm).toBeUndefined();
     });
   });
+
+  describe('images and captions', () => {
+    it('extracts figure + figcaption without duplicating caption words', () => {
+      const html = `
+        <p>Before image.</p>
+        <figure>
+          <img src="images/job.jpg" alt="A messy job" />
+          <figcaption>Figure 1: Cleaning up the spill.</figcaption>
+        </figure>
+        <p>After image.</p>
+      `;
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const words = extractWordsFromDoc(doc);
+
+      expect(words.map(w => w.text)).toEqual([
+        'Before', 'image.', '[Image: A messy job]', 'After', 'image.',
+      ]);
+      const img = words[2];
+      expect(img.isImage).toBe(true);
+      expect(img.imageSrc).toBe('images/job.jpg');
+      expect(img.imageAlt).toBe('A messy job');
+      expect(img.imageCaption).toBe('Figure 1: Cleaning up the spill.');
+      expect(img.isParagraphStart).toBe(true);
+      expect(words[3].isParagraphStart).toBe(true);
+    });
+
+    it('extracts inline <br> captions inside an illustration paragraph', () => {
+      const html = `
+        <p class="illust"><span><img src="../Images/04_Chap3.jpg" alt="" /></span><br/><br/><span>Sit dolore magna aliqua.</span></p>
+        <p>Next paragraph.</p>
+      `;
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const words = extractWordsFromDoc(doc);
+
+      expect(words.map(w => w.text)).toEqual(['[Image]', 'Next', 'paragraph.']);
+      expect(words[0].isImage).toBe(true);
+      expect(words[0].imageCaption).toBe('Sit dolore magna aliqua.');
+    });
+
+    it('extracts adjacent caption paragraphs after an image-only paragraph', () => {
+      const html = `
+        <p class="sgc1"><img src="../Images/03_Chap2.jpg" /></p>
+        <p class="illust"><span>Anim non sit aliquip</span></p>
+        <p>Body text resumes.</p>
+      `;
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const words = extractWordsFromDoc(doc);
+
+      expect(words.map(w => w.text)).toEqual(['[Image]', 'Body', 'text', 'resumes.']);
+      expect(words[0].imageCaption).toBe('Anim non sit aliquip');
+    });
+
+    it('does not swallow body text as caption when an image precedes text without <br> or caption class', () => {
+      const html = '<p><img src="dropcap.png" />Once upon a time.</p>';
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const words = extractWordsFromDoc(doc);
+
+      expect(words.map(w => w.text)).toEqual(['[Image]', 'Once', 'upon', 'a', 'time.']);
+      expect(words[0].imageCaption).toBeUndefined();
+    });
+
+    it('resolves image URLs and dimensions from options.images and supports SVG <image>', () => {
+      const html = '<svg><image href="pic.png" /></svg>';
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const images = new Map([
+        ['pic.png', { src: 'blob:http://localhost/123', width: 800, height: 600 }],
+      ]);
+      const words = extractWordsFromDoc(doc, { images });
+
+      expect(words).toHaveLength(1);
+      expect(words[0].isImage).toBe(true);
+      expect(words[0].imageSrc).toBe('blob:http://localhost/123');
+      expect(words[0].imageWidth).toBe(800);
+      expect(words[0].imageHeight).toBe(600);
+    });
+  });
 });

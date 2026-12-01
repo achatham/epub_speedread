@@ -80,6 +80,26 @@ export function computePageEndIndex(
       }
     }
 
+    // Images render as a block figure rather than text lines
+    if (paraWords.length === 1 && paraWords[0].isImage) {
+      const imgWord = paraWords[0];
+      const maxImgHeight = Math.max(120, areaHeight * 0.6);
+      let imgHeight = Math.min(maxImgHeight, 250);
+      if (imgWord.imageWidth && imgWord.imageHeight && imgWord.imageWidth > 0) {
+        const renderedW = Math.min(areaWidth, imgWord.imageWidth);
+        imgHeight = Math.min(maxImgHeight, (renderedW * imgWord.imageHeight) / imgWord.imageWidth);
+      }
+      const captionLines = imgWord.imageCaption ? Math.ceil(imgWord.imageCaption.length / 40) : 0;
+      const figHeight = imgHeight + (captionLines > 0 ? captionLines * lineHeight * 0.85 + 8 : 0) + 32;
+      if (accHeight + figHeight <= areaHeight || wordsIncluded === 0) {
+        wordsIncluded += 1;
+        accHeight += figHeight;
+        pendingGap = 16;
+        continue;
+      }
+      break;
+    }
+
     const prepared = prepareWithSegments(text, activeFontStr);
     const { lines } = layoutWithLines(prepared, activeWidth, activeLineHeight);
 

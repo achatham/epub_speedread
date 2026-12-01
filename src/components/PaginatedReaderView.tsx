@@ -154,6 +154,7 @@ export function PaginatedReaderView({
     canGoPrev,
     navigateNextPage,
     navigatePrevPage,
+    invalidateLayout,
   } = useReaderLayout({
     pageRef: innerRef,
     currentIndex,
@@ -285,7 +286,7 @@ export function PaginatedReaderView({
    */
   const pickWordAt = (x: number, y: number) => {
     longPressRef.current = null;
-    const spans = innerRef.current?.querySelectorAll('span[data-word-idx]') ?? [];
+    const spans = innerRef.current?.querySelectorAll('[data-word-idx]') ?? [];
     let picked = -1;
     let pickedDistance = lineHeight;
     for (const span of spans) {
@@ -545,7 +546,7 @@ export function PaginatedReaderView({
 
         {isPlaying ? (
           <div className="w-full relative" style={{ minHeight: Math.max(120, currentFontSize * 1.5) }}>
-            {!isChapterBreak && (
+            {!isChapterBreak && !words[currentIndex]?.isImage && (
               <>
                 <div className={`absolute top-0 left-[40%] -translate-x-1/2 w-0.5 h-10 ${guidelinesClass}`}></div>
                 <div className={`absolute bottom-0 left-[40%] -translate-x-1/2 w-0.5 h-10 ${guidelinesClass}`}></div>
@@ -560,6 +561,28 @@ export function PaginatedReaderView({
                 <div className={`text-3xl font-serif italic ${theme === 'bedtime' ? 'text-stone-300' : 'text-zinc-800 dark:text-zinc-200'}`}>
                   {upcomingChapterTitle}
                 </div>
+              </div>
+            ) : words[currentIndex]?.isImage ? (
+              <div
+                data-testid="rsvp-image-interstitial"
+                data-word-index={currentIndex}
+                className="flex flex-col items-center justify-center text-center px-6 animate-in fade-in zoom-in duration-200"
+              >
+                <div className={`text-[10px] uppercase tracking-widest mb-3 opacity-50 font-bold ${theme === 'bedtime' ? 'text-amber-600' : 'text-zinc-500'}`}>
+                  Illustration
+                </div>
+                {words[currentIndex].imageSrc && (
+                  <img
+                    src={words[currentIndex].imageSrc}
+                    alt={words[currentIndex].imageAlt || words[currentIndex].imageCaption || ''}
+                    className="max-h-[55vh] max-w-[85vw] object-contain rounded shadow-sm"
+                  />
+                )}
+                {words[currentIndex].imageCaption && (
+                  <div className={`mt-3 text-sm sm:text-base italic max-w-[80vw] leading-snug ${theme === 'bedtime' ? 'text-stone-300' : 'text-zinc-700 dark:text-zinc-300'}`}>
+                    {words[currentIndex].imageCaption}
+                  </div>
+                )}
               </div>
             ) : (
               <div
@@ -598,6 +621,8 @@ export function PaginatedReaderView({
               faces: faceFamilies(fontFamily),
               highlightIndex: currentIndex,
               isHighlightPicked: pickedIndex === currentIndex,
+              maxImageHeight: areaDims ? Math.max(120, areaDims.h - 160) : undefined,
+              onImageLoad: invalidateLayout,
             }, renderStart)}
           </div>
         )}
@@ -770,6 +795,9 @@ interface RenderContext {
   highlightIndex?: number;
   /** The highlighted word was long-pressed, so make the mark unmissable. */
   isHighlightPicked?: boolean;
+  /** Max height in px so an image + caption never overflows a page. */
+  maxImageHeight?: number;
+  onImageLoad?: () => void;
 }
 
 function renderParagraph(
@@ -793,6 +821,45 @@ function renderParagraph(
           * * *
         </span>
       </div>
+    );
+  }
+
+  const isImage = para.length === 1 && para[0].word.isImage;
+  if (isImage) {
+    const { word, globalIdx } = para[0];
+    const isHighlighted = globalIdx === highlightIndex;
+    const captionColor = theme === 'bedtime' ? 'text-stone-500' : 'text-zinc-500 dark:text-zinc-400';
+    const imgStyle: React.CSSProperties = {
+      maxHeight: ctx.maxImageHeight ? `${ctx.maxImageHeight}px` : '55vh',
+    };
+    if (word.imageWidth && word.imageHeight) {
+      imgStyle.aspectRatio = `${word.imageWidth} / ${word.imageHeight}`;
+    }
+    return (
+      <figure
+        key={key}
+        data-word-idx={globalIdx}
+        className={`my-4 flex flex-col items-center justify-center ${
+          isHighlighted && ctx.isHighlightPicked ? `p-1 ${PICKED_CLASS[theme]}` : ''
+        }`}
+      >
+        {word.imageSrc && (
+          <img
+            src={word.imageSrc}
+            alt={word.imageAlt || word.imageCaption || ''}
+            className={`max-w-full object-contain rounded ${
+              isHighlighted && !ctx.isHighlightPicked ? 'ring-2 ring-red-500/40' : ''
+            }`}
+            style={imgStyle}
+            onLoad={word.imageWidth && word.imageHeight ? undefined : ctx.onImageLoad}
+          />
+        )}
+        {word.imageCaption && (
+          <figcaption className={`mt-2 text-center text-[0.8em] leading-snug italic ${captionColor} max-w-[90%]`}>
+            {word.imageCaption}
+          </figcaption>
+        )}
+      </figure>
     );
   }
 

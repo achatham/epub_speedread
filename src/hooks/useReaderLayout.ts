@@ -67,7 +67,7 @@ function wordRect(span: Element): DOMRect {
 }
 
 function startsBlock(span: Element): boolean {
-  return !span.previousElementSibling?.hasAttribute('data-word-idx');
+  return span.tagName === 'FIGURE' || !span.previousElementSibling?.hasAttribute('data-word-idx');
 }
 
 /**
@@ -92,10 +92,12 @@ function measurePageStart(spans: Element[], available: number, lineHeight: numbe
     if (!lineStart) continue;
 
     let top: number;
-    if (blockStart && spans[i].parentElement) {
-      // A paragraph that opens the page keeps its top margin.
-      const block = spans[i].parentElement!;
-      top = block.getBoundingClientRect().top - (parseFloat(getComputedStyle(block).marginTop) || 0);
+    if (blockStart) {
+      // A paragraph or figure that opens the page keeps its top margin.
+      const block = spans[i].tagName === 'FIGURE' ? spans[i] : spans[i].parentElement;
+      top = block
+        ? block.getBoundingClientRect().top - (parseFloat(getComputedStyle(block).marginTop) || 0)
+        : rect.top;
     } else {
       top = rect.top - Math.max(0, (lineHeight - rect.height) / 2);
     }
@@ -184,7 +186,7 @@ export function useReaderLayout({
     if (!inner || !areaDims || areaDims.w === 0 || areaDims.h === 0) return;
     if (layout.kind === 'page' && layout.end !== null) return;
 
-    const spans = Array.from(inner.querySelectorAll('span[data-word-idx]'));
+    const spans = Array.from(inner.querySelectorAll('[data-word-idx]'));
     if (spans.length === 0) return;
     const pageRect = inner.getBoundingClientRect();
 
@@ -247,6 +249,12 @@ export function useReaderLayout({
     setLayout({ kind: 'backward', end: target, floor, renderStart });
   }, [layout, sections, words, setCurrentIndex]);
 
+  const invalidateLayout = useCallback(() => {
+    setLayout(prev => (prev.kind === 'page' && prev.end !== null
+      ? { kind: 'page', start: prev.start, end: null }
+      : prev));
+  }, []);
+
   const isMeasuring = layout.kind !== 'page' || layout.end === null;
   return {
     /** The words to draw: the page, or the run being measured to find it. */
@@ -260,5 +268,6 @@ export function useReaderLayout({
     canGoPrev: layout.kind !== 'page' || layout.start > 0,
     navigateNextPage,
     navigatePrevPage,
+    invalidateLayout,
   };
 }

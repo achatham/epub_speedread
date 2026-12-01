@@ -116,7 +116,8 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                 interval = rsvpSettings.chapterBreakDelay;
                 callback = () => setIsChapterBreak(false);
             } else {
-                const currentWord = words[currentIndex]?.text || '';
+                const currentItem = words[currentIndex];
+                const currentWord = currentItem?.text || '';
                 let effectiveWpm = wpm * rsvpSettings.vanityWpmRatio;
 
                 if (playbackStartTime && rsvpSettings.wpmRampDuration > 0) {
@@ -127,7 +128,15 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                     }
                 }
 
-                interval = calculateRsvpInterval(currentWord, effectiveWpm, rsvpSettings);
+                if (currentItem?.isImage) {
+                    const captionWords = currentItem.imageCaption
+                        ? currentItem.imageCaption.split(/\s+/).filter(Boolean).length
+                        : 0;
+                    const captionTime = captionWords > 0 ? (captionWords * 60000) / Math.max(60, effectiveWpm) : 0;
+                    interval = Math.max(2000, rsvpSettings.chapterBreakDelay) + captionTime;
+                } else {
+                    interval = calculateRsvpInterval(currentWord, effectiveWpm, rsvpSettings);
+                }
 
                 if (sections.some(s => s.startIndex === currentIndex + 1)) {
                     callback = () => {

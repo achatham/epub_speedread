@@ -9,6 +9,12 @@ export interface WordData {
   isSentenceStart: boolean;
   isHeading?: boolean;
   isDivider?: boolean;
+  isImage?: boolean;
+  imageSrc?: string;
+  imageAlt?: string;
+  imageCaption?: string;
+  imageWidth?: number;
+  imageHeight?: number;
   /** 1-6 for words inside an <h1>-<h6> */
   headingLevel?: number;
   isItalic?: boolean;
@@ -36,7 +42,7 @@ export interface WordData {
 }
 
 const BLOCK_TAGS = new Set([
-  'P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  'P', 'DIV', 'FIGURE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
   'BLOCKQUOTE', 'LI', 'UL', 'OL', 'DL', 'DT', 'DD',
   'SECTION', 'ARTICLE', 'HEADER', 'FOOTER',
   'TR', 'TD', 'TH' // Tables also break text
@@ -238,14 +244,39 @@ function tokenizeSegments(pending: StyledSegment[]): FlushedWord[] {
   return flushed;
 }
 
+export interface ResolvedImage {
+  src: string;
+  width?: number;
+  height?: number;
+}
+
 export interface ExtractOptions {
   /** Typography resolved from the book's own stylesheets, when we have it. */
   styles?: DocumentStyles;
+  /** Resolved archive images keyed by raw src/href attribute. */
+  images?: Map<string, ResolvedImage>;
+}
+
+const CAPTION_CLASS_REGEX = /(^|[\s_-])(caption|figcaption|figcap|illust|img-caption|image-caption)([\s_-]|$)/i;
+
+function getImageSrc(element: Element, tagName: string): string | null {
+  if (tagName === 'IMG') {
+    return element.getAttribute('src')?.trim() || null;
+  }
+  if (tagName === 'IMAGE') {
+    return (
+      element.getAttribute('href')?.trim() ||
+      element.getAttribute('xlink:href')?.trim() ||
+      element.getAttributeNS('http://www.w3.org/1999/xlink', 'href')?.trim() ||
+      null
+    );
+  }
+  return null;
 }
 
 export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {}): WordData[] {
   const words: WordData[] = [];
-  const { styles } = options;
+  const { styles, images } = options;
 
   // Text buffered since the last block boundary, split into runs so that
   // inline formatting (<em>, <strong>, ...) survives down to the word level.
@@ -265,19 +296,58 @@ export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {})
   // Style of the innermost block element, for paragraph indent and spacing.
   let blockStyle: ElementStyle | undefined;
 
+  // Caption tracking for <figure>/<figcaption> and <p><img/><br/>caption</p>
+  let figureCaption: string | undefined;
+  let figureHasImage = false;
+  let pendingImageIdx: number | null = null;
+  let sawBrAfterImage = false;
+  let blockHasCaptionClass = false;
+  let blockHadTextBeforeImage = false;
+
   /** The face of the current run, when the book moved off its base family. */
   function currentFace(): GenericFamily | undefined {
     const family = familyStack[familyStack.length - 1];
     return family && family !== styles?.baseFamily ? family : undefined;
   }
 
-  function flush() {
+  function flush(isBlockEnd = false) {
     const pending = segments;
     segments = [];
-    if (!pending.some(s => s.text.trim())) return;
+    if (!pending.some(s => s.text.trim())) {
+      if (isBlockEnd) {
+        pendingImageIdx = null;
+        sawBrAfterImage = false;
+      }
+      return;
+    }
+
+    // If this block started with an image followed by <br> (or has a caption class),
+    // treat the short trailing text as the image's caption instead of body words.
+    if (
+      isBlockEnd &&
+      pendingImageIdx !== null &&
+      !words[pendingImageIdx].imageCaption &&
+      !blockHadTextBeforeImage &&
+      (sawBrAfterImage || blockHasCaptionClass)
+    ) {
+      const caption = pending.map(s => s.text).join('').replace(/\s+/g, ' ').trim();
+      if (caption.length > 0 && caption.length <= 400) {
+        words[pendingImageIdx].imageCaption = caption;
+        pendingImageIdx = null;
+        sawBrAfterImage = false;
+        return;
+      }
+    }
+
+    if (isBlockEnd) {
+      pendingImageIdx = null;
+      sawBrAfterImage = false;
+    }
 
     const flushed = tokenizeSegments(pending);
     if (flushed.length === 0) return;
+
+    blockHadTextBeforeImage = true;
 
     if (markNextAsDivider) {
       words.push({
@@ -337,6 +407,65 @@ export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {})
     const isBlock = BLOCK_TAGS.has(tagName);
     const isBr = tagName === 'BR';
     const isHeadingTag = /^H[1-6]$/.test(tagName);
+    const className = typeof (element as any).className === 'string'
+      ? (element as any).className
+      : (element.getAttribute('class') || '');
+
+    // Skip <figcaption> inside a <figure> that has an image; its text is captured as imageCaption.
+    if (tagName === 'FIGCAPTION' && figureHasImage) {
+      return;
+    }
+
+    // Handle <img> and SVG <image>
+    if (tagName === 'IMG' || tagName === 'IMAGE') {
+      const rawSrc = getImageSrc(element, tagName);
+      if (rawSrc) {
+        const resolved = images ? images.get(rawSrc) : { src: rawSrc };
+        if (resolved) {
+          const hadPendingText = segments.some(s => s.text.trim().length > 0);
+          flush();
+          const alt = element.getAttribute('alt')?.trim() || undefined;
+          words.push({
+            text: alt ? `[Image: ${alt}]` : '[Image]',
+            isParagraphStart: true,
+            isSentenceStart: true,
+            isImage: true,
+            imageSrc: resolved.src,
+            imageAlt: alt,
+            imageCaption: figureCaption,
+            imageWidth: resolved.width,
+            imageHeight: resolved.height,
+          });
+          if (!hadPendingText && !blockHadTextBeforeImage) {
+            pendingImageIdx = words.length - 1;
+            sawBrAfterImage = false;
+          }
+          markNextAsParagraphStart = true;
+        }
+      }
+      return;
+    }
+
+    // Adjacent caption block immediately after an image-only block:
+    // e.g. <p><img src="..."/></p><p class="illust">Caption</p>
+    if (
+      (tagName === 'P' || tagName === 'DIV') &&
+      CAPTION_CLASS_REGEX.test(className) &&
+      !element.querySelector('img, image') &&
+      words.length > 0 &&
+      words[words.length - 1].isImage &&
+      !words[words.length - 1].imageCaption
+    ) {
+      const caption = element.textContent?.replace(/\s+/g, ' ').trim();
+      if (caption && caption.length <= 400) {
+        words[words.length - 1].imageCaption = caption;
+        return;
+      }
+    }
+
+    if (isBr && pendingImageIdx !== null) {
+      sawBrAfterImage = true;
+    }
 
     if (isBlock || isBr) {
       // Before entering a block or hitting BR, flush whatever inline text preceded it
@@ -349,14 +478,32 @@ export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {})
     // Block context — restored after the closing flush below
     const prevHeadingLevel = headingLevel;
     const prevBlockStyle = blockStyle;
-    if (isBlock) blockStyle = cssStyle;
+    const prevFigureCaption = figureCaption;
+    const prevFigureHasImage = figureHasImage;
+    const prevBlockHasCaptionClass = blockHasCaptionClass;
+    const prevBlockHadTextBeforeImage = blockHadTextBeforeImage;
+
+    if (isBlock) {
+      blockStyle = cssStyle;
+      blockHasCaptionClass = CAPTION_CLASS_REGEX.test(className);
+      blockHadTextBeforeImage = false;
+      pendingImageIdx = null;
+      sawBrAfterImage = false;
+    }
+    if (tagName === 'FIGURE') {
+      figureHasImage = !!element.querySelector('img, image');
+      if (figureHasImage) {
+        const figcap = element.querySelector('figcaption');
+        const capText = figcap?.textContent?.replace(/\s+/g, ' ').trim();
+        figureCaption = capText || undefined;
+      }
+    }
     if (isHeadingTag) headingLevel = parseInt(tagName[1], 10);
     if (tagName === 'BLOCKQUOTE') quoteLevel++;
     if (tagName === 'UL' || tagName === 'OL') listLevel++;
     if (tagName === 'LI') pendingListMarker = getListMarker(element);
 
     const isHr = tagName === 'HR';
-    const className = typeof (element as any).className === 'string' ? (element as any).className : '';
     if (isHr || /(extract|space|blank|divider|break|separator|asterisk)/i.test(className)) {
       markNextAsDivider = true;
     }
@@ -377,13 +524,17 @@ export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {})
 
     if (isBlock) {
       // Closing a block also flushes content inside it
-      flush();
+      flush(true);
       // And content AFTER a block is also a new paragraph usually
       markNextAsParagraphStart = true;
     }
 
     headingLevel = prevHeadingLevel;
     blockStyle = prevBlockStyle;
+    figureCaption = prevFigureCaption;
+    figureHasImage = prevFigureHasImage;
+    blockHasCaptionClass = prevBlockHasCaptionClass;
+    blockHadTextBeforeImage = prevBlockHadTextBeforeImage;
     if (tagName === 'BLOCKQUOTE') quoteLevel--;
     if (tagName === 'UL' || tagName === 'OL') listLevel--;
     if (tagName === 'LI') pendingListMarker = null;
@@ -466,14 +617,17 @@ export function chunkWordsByCharLimit(words: WordData[], maxChars: number = 1900
   let currentChars = 0;
   let chunkStartIndex = 0;
 
+  const ttsText = (w: WordData) => (w.isImage ? (w.imageCaption || '') : w.text);
+
   for (const word of words) {
-    const wordWithSpace = (currentChunkWords.length > 0 ? " " : "") + word.text;
+    const text = ttsText(word);
+    const wordWithSpace = (currentChunkWords.length > 0 && text ? " " : "") + text;
 
     if (currentChars + wordWithSpace.length > maxChars) {
       // Need to flush. Find the last sentence end.
       let splitPoint = -1;
       for (let j = currentChunkWords.length - 1; j >= 0; j--) {
-        if (/[.!?]['")\]]*$/.test(currentChunkWords[j].text)) {
+        if (/[.!?]['")\]]*$/.test(ttsText(currentChunkWords[j]))) {
           splitPoint = j;
           break;
         }
@@ -485,25 +639,25 @@ export function chunkWordsByCharLimit(words: WordData[], maxChars: number = 1900
         const remainingWords = currentChunkWords.slice(splitPoint + 1);
 
         chunks.push({
-          text: flushWords.map(w => w.text).join(' '),
+          text: flushWords.map(ttsText).filter(Boolean).join(' '),
           startIndex: chunkStartIndex,
           wordCount: flushWords.length
         });
 
         currentChunkWords = [...remainingWords, word];
         chunkStartIndex += flushWords.length;
-        currentChars = currentChunkWords.map((w, idx) => (idx > 0 ? " " : "") + w.text).join('').length;
+        currentChars = currentChunkWords.map(ttsText).filter(Boolean).join(' ').length;
       } else {
         // No sentence end in this whole block? Forced break.
         chunks.push({
-          text: currentChunkWords.map(w => w.text).join(' '),
+          text: currentChunkWords.map(ttsText).filter(Boolean).join(' '),
           startIndex: chunkStartIndex,
           wordCount: currentChunkWords.length
         });
 
         chunkStartIndex += currentChunkWords.length;
         currentChunkWords = [word];
-        currentChars = word.text.length;
+        currentChars = text.length;
       }
     } else {
       currentChunkWords.push(word);
@@ -513,7 +667,7 @@ export function chunkWordsByCharLimit(words: WordData[], maxChars: number = 1900
 
   if (currentChunkWords.length > 0) {
     chunks.push({
-      text: currentChunkWords.map(w => w.text).join(' '),
+      text: currentChunkWords.map(ttsText).filter(Boolean).join(' '),
       startIndex: chunkStartIndex,
       wordCount: currentChunkWords.length
     });
