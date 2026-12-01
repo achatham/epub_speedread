@@ -33,9 +33,10 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.exportHistory = void 0;
+exports.importBook = exports.exportHistory = void 0;
 const https_1 = require("firebase-functions/v2/https");
 const admin = __importStar(require("firebase-admin"));
+const crypto = __importStar(require("node:crypto"));
 const history_1 = require("./history");
 admin.initializeApp();
 /** Hard ceiling on session documents read per request; oldest are dropped. */
@@ -449,4 +450,84 @@ function medianOf(values) {
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 === 0 ? Math.round((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
 }
+const STORAGE_BUCKET = "epub-speed-reader-82342.firebasestorage.app";
+exports.importBook = (0, https_1.onRequest)({ cors: true, maxInstances: 5, memory: "512MiB" }, async (req, res) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    if (req.method === "OPTIONS") {
+        res.status(204).send("");
+        return;
+    }
+    if (req.method !== "POST") {
+        res.status(405).json({ error: "Method not allowed" });
+        return;
+    }
+    const authHeader = req.get("Authorization") || "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const token = bearer || firstQueryValue(req.query.token) || "";
+    if (!token) {
+        res.status(401).json({ error: "Missing token" });
+        return;
+    }
+    const parts = token.split("-");
+    if (parts.length < 2) {
+        res.status(400).json({ error: "Invalid token format" });
+        return;
+    }
+    const uid = parts[0];
+    const title = (firstQueryValue(req.query.title) || "").trim();
+    if (!title) {
+        res.status(400).json({ error: "Missing title" });
+        return;
+    }
+    const rawExt = (firstQueryValue(req.query.extension) || "epub").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const extension = rawExt || "epub";
+    const body = req.rawBody;
+    if (!body || body.length === 0) {
+        res.status(400).json({ error: "Empty file body" });
+        return;
+    }
+    try {
+        const db = admin.firestore();
+        const userDoc = await db.collection("users").doc(uid).get();
+        if (!userDoc.exists) {
+            res.status(404).json({ error: "User not found" });
+            return;
+        }
+        const userData = userDoc.data() || {};
+        if (!userData.apiSyncToken || userData.apiSyncToken !== token) {
+            res.status(401).json({ error: "Unauthorized" });
+            return;
+        }
+        const id = crypto.randomUUID();
+        const now = Date.now();
+        const downloadToken = crypto.randomUUID();
+        const objectPath = `users/${uid}/books/${id}.${extension}`;
+        const bucket = admin.storage().bucket(STORAGE_BUCKET);
+        await bucket.file(objectPath).save(body, {
+            resumable: false,
+            metadata: {
+                contentType: extension === "epub" ? "application/epub+zip" : "application/octet-stream",
+                metadata: {
+                    firebaseStorageDownloadTokens: downloadToken,
+                },
+            },
+        });
+        const cloudUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(objectPath)}?alt=media&token=${downloadToken}`;
+        await db.collection("users").doc(uid).collection("books").doc(id).set({
+            id,
+            meta: { title, addedAt: now, extension },
+            progress: { wordIndex: 0, lastReadAt: now },
+            settings: { wpm: 300 },
+            analysis: {},
+            storage: { cloudUrl },
+        });
+        res.status(200).json({ ok: true, id, title, cloudUrl });
+    }
+    catch (error) {
+        console.error("Error importing book:", error);
+        res.status(500).json({ error: "Internal server error" });
+    }
+});
 //# sourceMappingURL=index.js.map
