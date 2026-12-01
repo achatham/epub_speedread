@@ -33,6 +33,7 @@ const MOCK_STORAGE = {
     _setProgress: (id: string, progress: { wordIndex: number; reachedAt: number; furthestWordIndex?: number }) => {
         mockProgress[id] = { furthestWordIndex: progress.wordIndex, ...progress };
     },
+    getBookSettings: async () => null,
     updateBookWpm: async () => { },
     updateBookStats: async () => { },
     updateSettings: async () => { },

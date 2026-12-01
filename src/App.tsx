@@ -95,9 +95,14 @@ function App() {
   useSettingsSync(storageProvider, onboardingCompleted);
   const { flushProgress } = useProgressSync(storageProvider, lastLoadedBookIdRef);
 
-  // Persist WPM changes per book
+  // Persist WPM changes per book. Only once that book has finished loading:
+  // currentBookId switches as soon as a book is picked, while the store still
+  // holds the previous book's WPM (or the default) until handleProcessBook sets
+  // the saved one. A load slower than the debounce would otherwise write that
+  // leftover value over the book's own.
   useEffect(() => {
     if (!storageProvider || !currentBookId) return;
+    if (lastLoadedBookIdRef.current !== currentBookId) return;
 
     const timer = setTimeout(() => {
       console.log(`[App] Persisting WPM ${wpm} for book ${currentBookId}`);
@@ -108,9 +113,10 @@ function App() {
     return () => clearTimeout(timer);
   }, [wpm, currentBookId, storageProvider]);
 
-  // Persist vanityWpmRatio changes per book
+  // Persist vanityWpmRatio changes per book (same load guard as WPM above)
   useEffect(() => {
     if (!storageProvider || !currentBookId) return;
+    if (lastLoadedBookIdRef.current !== currentBookId) return;
 
     const timer = setTimeout(() => {
       storageProvider.updateBookStats(currentBookId, { vanityWpmRatio: rsvpSettings.vanityWpmRatio })
@@ -525,11 +531,17 @@ function App() {
       // The record came from the library list, which is loaded once at startup
       // and can be hours stale in a long-lived tab. Ask the server and this
       // device's own record where reading actually got to.
-      const start = await resolveStartPosition(storageProvider, bookRecord.id, {
-        wordIndex: result.wordIndex,
-        reachedAt: bookRecord.progress.lastReadAt || 0,
-        furthestWordIndex: bookRecord.progress.furthestWordIndex ?? bookRecord.progress.wordIndex ?? 0,
-      });
+      // The same goes for its WPM.
+      const [start, freshSettings] = await Promise.all([
+        resolveStartPosition(storageProvider, bookRecord.id, {
+          wordIndex: result.wordIndex,
+          reachedAt: bookRecord.progress.lastReadAt || 0,
+          furthestWordIndex: bookRecord.progress.furthestWordIndex ?? bookRecord.progress.wordIndex ?? 0,
+        }),
+        storageProvider.getBookSettings(bookRecord.id),
+      ]);
+      const savedWpm = freshSettings?.wpm || result.wpm;
+      const savedVanityRatio = freshSettings?.vanityWpmRatio ?? bookRecord.settings.vanityWpmRatio;
 
       lastLoadedBookIdRef.current = bookRecord.id;
       setBookTitle(result.title);
@@ -537,19 +549,19 @@ function App() {
       setSections(result.sections);
       setCurrentIndex(start.wordIndex);
 
-      let targetWpm = Math.round(result.wpm);
+      let targetWpm = Math.round(savedWpm);
       // Sanity check to recover from corrupted data
       if (targetWpm > 1200 || targetWpm < 100) {
         targetWpm = 300;
       }
-      if (targetWpm !== result.wpm) {
+      if (targetWpm !== savedWpm) {
         storageProvider.updateBookWpm(bookRecord.id, targetWpm).catch(e => console.error("Failed to recover WPM:", e));
       }
       setWpm(targetWpm);
 
       // Initialize vanityWpmRatio from book settings
-      if (bookRecord.settings.vanityWpmRatio !== undefined) {
-        setRsvpSettings({ vanityWpmRatio: bookRecord.settings.vanityWpmRatio });
+      if (savedVanityRatio !== undefined) {
+        setRsvpSettings({ vanityWpmRatio: savedVanityRatio });
       }
 
       setRealEndIndex(result.realEndIndex);

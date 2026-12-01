@@ -403,6 +403,22 @@ export class FirestoreStorage {
     }
   }
 
+  /**
+   * A book's per-book reading settings as the server holds them now. The
+   * library list is loaded once at startup and can be hours stale, so opening
+   * a book asks again rather than trusting it. Null when unreachable.
+   */
+  async getBookSettings(id: string): Promise<BookRecord['settings'] | null> {
+    try {
+      const snap = await getDoc(doc(this.booksCollection, id));
+      if (!snap.exists()) return null;
+      return (snap.data() as BookRecord).settings ?? null;
+    } catch (e) {
+      console.warn("[Storage] Could not read book settings", e);
+      return null;
+    }
+  }
+
   /** What the server holds for a book after (or instead of) our write. */
   async getBookProgress(id: string): Promise<RemoteProgress | null> {
     try {
