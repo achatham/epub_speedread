@@ -10,7 +10,7 @@ export interface ModelPricing {
 }
 
 export const GEMINI_PRICING: Record<string, ModelPricing> = {
-  "gemini-4-hydrogen": {
+  "gemini-helium": {
     input: { text: 1.50 },
     output: { text: 7.50 } // Includes thinking tokens
   },
@@ -23,6 +23,10 @@ export const GEMINI_PRICING: Record<string, ModelPricing> = {
     output: { audio: 20.00 }
   },
   // Legacy models, kept so previously recorded usage still prices correctly.
+  "gemini-4-hydrogen": {
+    input: { text: 1.50 },
+    output: { text: 7.50 } // Includes thinking tokens
+  },
   // Promotional pricing through 2026-12-31; reverts to $1.50 in / $7.50 out on 2027-01-01.
   "gemini-3.7-flash": {
     input: { text: 0.75 },

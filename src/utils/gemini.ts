@@ -3,8 +3,8 @@ import { calculateCost } from "./pricing";
 
 const API_KEY_STORAGE_KEY = 'gemini_api_key';
 
-/** Gemini 4 Hydrogen, used for all text generation (summaries, Q&A, illustration prompts). */
-export const TEXT_MODEL = "gemini-4-hydrogen";
+/** Gemini Helium, used for all text generation (summaries, Q&A, illustration prompts). */
+export const TEXT_MODEL = "gemini-helium";
 /** Flash Lite model used for image generation (Nano Banana 2 Lite). */
 export const IMAGE_MODEL = "gemini-3.1-flash-lite-image";
 

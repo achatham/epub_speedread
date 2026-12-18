@@ -40,7 +40,7 @@ describe('gemini utils', () => {
     const summary = await summarizeRecent(context);
 
     expect(summary).toBe('Mock summary');
-    expect(getGenerativeModelMock).toHaveBeenCalledWith({ model: "gemini-4-hydrogen" });
+    expect(getGenerativeModelMock).toHaveBeenCalledWith({ model: "gemini-helium" });
   });
 
   it('summarizeRecent should handle missing API key', async () => {
