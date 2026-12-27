@@ -117,6 +117,7 @@ export function PaginatedReaderView({
   const activeDomNodesRef = useRef<Element[]>([]);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const jumpNoticeTimerRef = useRef<number | null>(null);
+  const [traceRailStatus, setTraceRailStatus] = useState<string | null>(null);
 
   const showJumpNotice = useCallback((message: string) => {
     setJumpNotice(message);
@@ -1099,6 +1100,7 @@ export function PaginatedReaderView({
             onStepBackward={stepTraceBackward}
             onNextPage={navigateNextPage}
             onPrevPage={navigatePrevPage}
+            onStatusChange={setTraceRailStatus}
           />
         )}
 
@@ -1243,8 +1245,21 @@ export function PaginatedReaderView({
             </button>
 
             <div className={`flex flex-col items-center text-xs ${mutedText}`}>
-              <span>{Math.round(bookProgress)}%</span>
-              <span className="opacity-60">p.{Math.floor(currentIndex / 300) + 1}</span>
+              {isTraceMode && traceRailStatus ? (
+                <span
+                  data-testid="trace-rail-status"
+                  className={`font-mono text-[11px] font-medium whitespace-nowrap ${theme === 'bedtime' ? 'text-amber-500' : 'text-zinc-700 dark:text-zinc-200'}`}
+                >
+                  {traceRailStatus}
+                </span>
+              ) : (
+                <span>{Math.round(bookProgress)}%</span>
+              )}
+              <span className="opacity-60">
+                {isTraceMode && traceRailStatus
+                  ? `${Math.round(bookProgress)}% · p.${Math.floor(currentIndex / 300) + 1}`
+                  : `p.${Math.floor(currentIndex / 300) + 1}`}
+              </span>
             </div>
 
             <div className="flex items-center gap-2">

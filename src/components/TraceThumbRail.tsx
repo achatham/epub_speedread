@@ -28,6 +28,8 @@ interface TraceThumbRailProps {
   onStepBackward: () => void;
   onNextPage: () => void;
   onPrevPage: () => void;
+  /** Optional callback to render the live WPM / page-turn status elsewhere (e.g. footer) instead of floating over page text. */
+  onStatusChange?: (status: string | null) => void;
 }
 
 /** Vertical drag distance (CSS px) per single word in Word mode. */
@@ -66,6 +68,7 @@ export function TraceThumbRail({
   onStepBackward,
   onNextPage,
   onPrevPage,
+  onStatusChange,
 }: TraceThumbRailProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [overscrollNext, setOverscrollNext] = useState(0);
@@ -386,7 +389,24 @@ export function TraceThumbRail({
 
   const sidePosition = side === 'right' ? 'right-1.5 sm:right-2' : 'left-1.5 sm:left-2';
   const badgeSide = side === 'right' ? 'right-12 sm:right-16' : 'left-12 sm:left-16';
-  const showStatusBadge = (isDragging && (overscrollNext > 0.1 || overscrollPrev > 0.1)) || liveWpm !== null;
+  const statusText = isDragging && overscrollNext > 0.1
+    ? 'Next page ↓'
+    : isDragging && overscrollPrev > 0.1
+      ? 'Prev page ↑'
+      : liveWpm !== null
+        ? `${liveWpm} wpm`
+        : null;
+  const showStatusBadge = !onStatusChange && statusText !== null;
+
+  useEffect(() => {
+    onStatusChange?.(statusText);
+  }, [statusText, onStatusChange]);
+
+  useEffect(() => {
+    return () => {
+      onStatusChange?.(null);
+    };
+  }, [onStatusChange]);
 
   return (
     <div
@@ -484,11 +504,7 @@ export function TraceThumbRail({
           data-testid="trace-rail-status"
           className={`pointer-events-none absolute top-1/2 -translate-y-1/2 ${badgeSide} px-2.5 py-1 rounded-full border text-[11px] font-mono whitespace-nowrap shadow-sm ${badgeChrome}`}
         >
-          {isDragging && overscrollNext > 0.1
-            ? 'Next page ↓'
-            : isDragging && overscrollPrev > 0.1
-              ? 'Prev page ↑'
-              : `${liveWpm} wpm`}
+          {statusText}
         </div>
       )}
     </div>

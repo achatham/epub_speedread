@@ -201,6 +201,11 @@ test('Trace mode supports tap-to-step by line, calm rail drag, L/R flip, and By 
   // Brief reposition pause (300ms): WPM readout stays visible continuously instead of resetting.
   await page.waitForTimeout(300);
   await expect(status).toContainText('wpm');
+
+  // Must sit in the bottom footer below the reading area so it never overlaps words.
+  const readingBox = (await page.locator('[data-reading-mode="trace"]').boundingBox())!;
+  const statusBox = (await status.boundingBox())!;
+  expect(statusBox.y).toBeGreaterThanOrEqual(readingBox.y + readingBox.height);
 });
 
 test('Trace Line mode fits cleanly on a narrow phone screen without clipping header controls', async ({ page }) => {
