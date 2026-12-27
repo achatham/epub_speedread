@@ -84,12 +84,16 @@ test('Spotlight mode highlights one line at a time by default and supports By Wo
   await page.locator('.fixed.inset-0.z-40').click();
   await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
 
-  // Switch to By Word and confirm single-word Spotlight advances without the line band.
+  // Switch to By Word and confirm single-word Spotlight advances with the GPU pill (no line band).
   await page.locator('button[title="Open Menu"]').click();
   await page.locator('[data-testid="pacer-unit-word"]').click();
   await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+  // Wait past the 400ms post-pause tap cooldown before starting playback again.
+  await page.waitForTimeout(450);
   await area.click();
+  await expect(page.locator('[data-testid="rsvp-pause"]')).toBeVisible();
   await expect(page.locator('[data-testid="active-line-band"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid="active-pacer-pill"]')).toBeVisible();
   await expect(page.locator('[data-active-word="true"]')).toBeVisible();
   await page.locator('.fixed.inset-0.z-40').click();
 });
@@ -142,13 +146,15 @@ test('Trace mode supports tap-to-step by line, calm rail drag, L/R flip, and By 
   expect(draggedLineStart).toBeGreaterThan(initialLineEnd);
   await page.mouse.up();
 
-  // Switch to Phrase mode (2-3 words at a time) and verify multi-word phrase highlight + stepping.
+  // Switch to Phrase mode (2-3 words at a time) and verify GPU pacer pill + stepping.
   await page.locator('button[title="Open Menu"]').click();
   await page.locator('[data-testid="pacer-unit-phrase"]').click();
   await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
   await expect(page.locator('[data-testid="active-line-band"]')).toHaveCount(0);
   await expect(railContainer).toHaveAttribute('data-pacer-unit', 'phrase');
 
+  const pacerPill = page.locator('[data-testid="active-pacer-pill"]');
+  await expect(pacerPill).toBeVisible();
   const phraseWords = page.locator('[data-active-phrase="true"]');
   const phraseCount = await phraseWords.count();
   expect(phraseCount).toBeGreaterThanOrEqual(2);
@@ -158,11 +164,12 @@ test('Trace mode supports tap-to-step by line, calm rail drag, L/R flip, and By 
   const nextPhraseStart = Number(await phraseWords.first().getAttribute('data-word-idx'));
   expect(nextPhraseStart).toBe(firstPhraseStart + phraseCount);
 
-  // Switch to Word mode: verify direct text tap highlights exact word AND WPM continues across finger reposition.
+  // Switch to Word mode: verify direct text tap highlights exact word AND WPM stays realistic & continuous across reposition.
   await page.locator('button[title="Open Menu"]').click();
   await page.locator('[data-testid="pacer-unit-word"]').click();
   await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
   await expect(page.locator('[data-testid="active-line-band"]')).toHaveCount(0);
+  await expect(pacerPill).toBeVisible();
 
   const targetSpan = page.locator('[data-word-idx="30"]');
   const targetBox = (await targetSpan.boundingBox())!;
@@ -173,19 +180,27 @@ test('Trace mode supports tap-to-step by line, calm rail drag, L/R flip, and By 
   await expect(page.locator('[data-testid="rsvp-word"]')).toHaveCount(0);
   const directIdx = Number(await page.locator('[data-active-word="true"]').getAttribute('data-word-idx'));
   expect(directIdx).toBe(30);
+  await expect(pacerPill).toHaveAttribute('data-pill-start', '30');
 
-  // Drag on the rail in Word mode, lift briefly to reposition, and confirm WPM stays visible continuously.
+  // Drag steadily on the rail (~300 wpm = 1 word every 200ms over 1.8s), then lift briefly to reposition.
   await page.mouse.move(cx, startY);
   await page.mouse.down();
-  for (let s = 1; s <= 5; s++) {
-    await page.waitForTimeout(140);
-    await page.mouse.move(cx, startY + s * 15);
+  await page.mouse.move(cx, startY + 12); // cross drag threshold
+  for (let s = 1; s <= 9; s++) {
+    await page.waitForTimeout(200);
+    await page.mouse.move(cx, startY + 12 + s * 10);
   }
   await page.mouse.up();
-  await expect(page.locator('[data-testid="trace-rail-status"]')).toContainText('wpm');
-  // Brief reposition pause (250ms): WPM readout stays visible instead of resetting.
-  await page.waitForTimeout(250);
-  await expect(page.locator('[data-testid="trace-rail-status"]')).toContainText('wpm');
+  const status = page.locator('[data-testid="trace-rail-status"]');
+  await expect(status).toContainText('wpm');
+  const wpmText = (await status.textContent()) ?? '';
+  const measuredWpm = Number(wpmText.replace(/\D/g, ''));
+  expect(measuredWpm).toBeGreaterThanOrEqual(180);
+  expect(measuredWpm).toBeLessThanOrEqual(450);
+
+  // Brief reposition pause (300ms): WPM readout stays visible continuously instead of resetting.
+  await page.waitForTimeout(300);
+  await expect(status).toContainText('wpm');
 });
 
 test('Trace Line mode fits cleanly on a narrow phone screen without clipping header controls', async ({ page }) => {

@@ -8,21 +8,46 @@ NC='\033[0m' # No Color
 
 echo -e "${GREEN}Starting verification...${NC}"
 
-echo "1. Running Lint..."
-npm run lint -- --max-warnings 0
+# Run independent host checks (lint, build, Vitest) concurrently to save wall-clock time.
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "2. Running Build (includes Type-checking)..."
-npm run build
+echo "1-3. Running Lint, Build (tsc + vite), and Unit Tests (Vitest) in parallel..."
+npm run lint -- --max-warnings 0 >"$TMP_DIR/lint.log" 2>&1 &
+PID_LINT=$!
+npm run build >"$TMP_DIR/build.log" 2>&1 &
+PID_BUILD=$!
+npm run test >"$TMP_DIR/test.log" 2>&1 &
+PID_TEST=$!
 
-echo "3. Running Unit Tests (Vitest)..."
-npm run test
+FAILED=0
+wait "$PID_LINT" || { echo -e "${RED}Lint failed:${NC}"; cat "$TMP_DIR/lint.log"; FAILED=1; }
+wait "$PID_BUILD" || { echo -e "${RED}Build failed:${NC}"; cat "$TMP_DIR/build.log"; FAILED=1; }
+wait "$PID_TEST" || { echo -e "${RED}Unit tests failed:${NC}"; cat "$TMP_DIR/test.log"; FAILED=1; }
 
-echo "4. Running E2E Tests (Playwright in Docker)..."
+if [ "$FAILED" -ne 0 ]; then
+  exit 1
+fi
+echo -e "${GREEN}✓ Lint, Build, and Unit Tests passed.${NC}"
+
+echo "4. Running E2E Tests (Playwright in Docker against prebuilt dist/)..."
 # E2E tests run in a container (see Dockerfile / docker-compose.yml) so the
-# environment — and especially screenshot baselines — is reproducible. Running
-# `npx playwright test` directly on the host renders fonts differently and will
-# fail the screenshot comparisons.
-docker compose build e2e
-docker compose run --rm e2e
+# environment — and especially screenshot baselines — is reproducible.
+# Source and dist/ are bind-mounted, so only rebuild the image when Dockerfile
+# or package-lock.json changes (or the image does not exist yet).
+DEPS_HASH_FILE="node_modules/.e2e-deps.sha256"
+CURRENT_HASH=$(cat Dockerfile package-lock.json | sha256sum | awk '{print $1}')
+IMAGE_EXISTS=$(docker compose images -q e2e 2>/dev/null || true)
+
+if [ -z "$IMAGE_EXISTS" ] || [ ! -f "$DEPS_HASH_FILE" ] || [ "$(cat "$DEPS_HASH_FILE")" != "$CURRENT_HASH" ]; then
+  echo "Rebuilding e2e container image (Dockerfile or dependencies changed)..."
+  docker compose build e2e
+  mkdir -p node_modules
+  printf '%s' "$CURRENT_HASH" > "$DEPS_HASH_FILE"
+else
+  echo "Reusing cached e2e container image (deps unchanged)."
+fi
+
+docker compose run --rm -e PLAYWRIGHT_USE_PREVIEW=1 e2e
 
 echo -e "${GREEN}Verification successful! All checks passed.${NC}"

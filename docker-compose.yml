@@ -12,6 +12,16 @@ services:
     ipc: host
     init: true
     volumes:
+      # Mount app source & prebuilt dist so code edits never require rebuilding
+      # the Docker image (only package-lock.json / Dockerfile changes do).
+      - ./src:/app/src:ro
+      - ./public:/app/public:ro
+      - ./index.html:/app/index.html:ro
+      - ./vite.config.ts:/app/vite.config.ts:ro
+      - ./playwright.config.ts:/app/playwright.config.ts:ro
+      - ./tsconfig.json:/app/tsconfig.json:ro
+      - ./tsconfig.app.json:/app/tsconfig.app.json:ro
+      - ./dist:/app/dist:ro
       # Mount the test sources so spec edits don't require a rebuild and so
       # `--update-snapshots` writes regenerated baselines back to the host.
       # (Screenshot baselines are environment-specific; this container is the

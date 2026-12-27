@@ -14,6 +14,7 @@ test('font size should remain stable for "accessibility;" within tolerance', asy
       { text: "accessibility;", paragraphIndex: 0, sentenceIndex: 0 },
       { text: "test.", paragraphIndex: 0, sentenceIndex: 0 }
     ]);
+    (window as any).__setWpm?.(120);
   });
 
   // 3. Wait for the reader to load and the menu FAB to be visible

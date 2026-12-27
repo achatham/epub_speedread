@@ -1,13 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import type { WordData } from './text-processing';
 import {
+  applyStepHysteresis,
   buildPhraseChunks,
   computeLineRailTarget,
   computeRailTarget,
+  EMPTY_TRACE_PACE_STATE,
   findVisualLineIndex,
   getRsvpContextWindow,
   getSentenceBounds,
-  recordTracePaceSample,
+  recordTracePaceStep,
 } from './reading-modes';
 
 function makeWords(sentences: string[][]): WordData[] {
@@ -154,27 +156,50 @@ describe('buildPhraseChunks', () => {
   });
 });
 
-describe('recordTracePaceSample', () => {
-  it('continues rolling WPM across quick finger reposition gaps and resets on long pauses or backtrack', () => {
-    let state = recordTracePaceSample([], 1000, 1);
+describe('applyStepHysteresis', () => {
+  it('prevents back-and-forth stutter near half-step boundaries', () => {
+    expect(applyStepHysteresis(0.6, 0, 0.18)).toBe(0);
+    expect(applyStepHysteresis(0.7, 0, 0.18)).toBe(1);
+    // Slight finger tremor back to 0.55 stays on 1 instead of flickering back to 0
+    expect(applyStepHysteresis(0.55, 1, 0.18)).toBe(1);
+    // Intentional pull back past 1 - 0.68 = 0.32 cleanly steps back to 0
+    expect(applyStepHysteresis(0.3, 1, 0.18)).toBe(0);
+  });
+});
+
+describe('recordTracePaceStep', () => {
+  it('computes accurate active-time WPM, excludes reposition air-time, and ignores seek jumps', () => {
+    // 1 word every 200ms = 300 WPM
+    let state = recordTracePaceStep(EMPTY_TRACE_PACE_STATE, 1000, 1);
     expect(state.wpm).toBeNull();
 
-    // Advance 6 words over 1000ms => 360 WPM
-    state = recordTracePaceSample(state.samples, 2000, 6);
-    expect(state.wpm).toBe(360);
+    for (let i = 1; i <= 10; i++) {
+      state = recordTracePaceStep(state, 1000 + i * 200, 1);
+    }
+    // 10 words over 2000ms = exactly 300 WPM
+    expect(state.wpm).toBe(300);
 
-    // Quick finger reposition gap (1200ms <= 5000ms) followed by 6 more words
-    state = recordTracePaceSample(state.samples, 3200, 6);
-    expect(state.wpm).toBe(330);
+    // Lift & reposition finger for 1500ms: air-time excluded, WPM stays 300
+    state = recordTracePaceStep(state, 4500, 1, { isRepositionAnchor: true });
+    expect(state.wpm).toBe(300);
 
-    // Long idle pause (> 5000ms) resets cleanly instead of crashing WPM
-    state = recordTracePaceSample(state.samples, 10000, 3);
-    expect(state.wpm).toBeNull();
-    expect(state.samples).toHaveLength(1);
+    // Continue at 300 WPM (5 more words over 1000ms): WPM remains 300 (never dragged down by 1.5s lift!)
+    for (let i = 1; i <= 5; i++) {
+      state = recordTracePaceStep(state, 4500 + i * 200, 1);
+    }
+    expect(state.wpm).toBe(300);
 
-    // Backtracking clears the rolling WPM
-    state = recordTracePaceSample(state.samples, 10500, -2);
+    // Big page/paragraph seek (+35 words) must NOT spike WPM
+    state = recordTracePaceStep(state, 5600, 35);
+    expect(state.wpm).toBe(300);
+
+    // Real idle pause (> 8000ms) resets cleanly
+    state = recordTracePaceStep(state, 20000, 1);
     expect(state.wpm).toBeNull();
     expect(state.samples).toHaveLength(0);
+
+    // Backtracking clears WPM
+    state = recordTracePaceStep(state, 20200, -2);
+    expect(state.wpm).toBeNull();
   });
 });

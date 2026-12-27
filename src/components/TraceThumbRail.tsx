@@ -5,9 +5,10 @@ import type { PacerUnit } from '../utils/storage';
 import {
   computeLineRailTarget,
   computeRailTarget,
+  EMPTY_TRACE_PACE_STATE,
   findVisualLineIndex,
-  recordTracePaceSample,
-  type TracePaceSample,
+  recordTracePaceStep,
+  type TracePaceState,
 } from '../utils/reading-modes';
 
 interface TraceThumbRailProps {
@@ -40,7 +41,7 @@ const DRAG_THRESHOLD_PX = 10;
 /** Extra drag past the page boundary (CSS px) required to flip the page. */
 const OVERSCROLL_TURN_PX = 48;
 /** How long the quiet WPM readout stays up after lifting/pausing so finger repositions stay continuous. */
-const WPM_IDLE_HIDE_MS = 3500;
+const WPM_IDLE_HIDE_MS = 4000;
 
 /**
  * Ergonomic side-bezel control for Trace mode on both phones and large tablets:
@@ -77,14 +78,25 @@ export function TraceThumbRail({
     startUnitIdx: number;
     lastIndex: number;
     lastUnitIdx: number;
+    desiredIndex: number;
+    desiredUnitIdx: number;
     isScrubbing: boolean;
     didTurnPage: boolean;
   } | null>(null);
+  const chaseRafRef = useRef<number | null>(null);
 
-  // Rolling WPM tracker persists across finger lifts/repositions, taps, and direct page tracing.
-  const paceSamplesRef = useRef<TracePaceSample[]>([]);
+  // Active-time rolling WPM tracker persists across finger lifts/repositions,
+  // excluding lift air-time while remaining responsive to actual reading speed.
+  const paceStateRef = useRef<TracePaceState>(EMPTY_TRACE_PACE_STATE);
+  const pendingRepositionAnchorRef = useRef<boolean>(false);
   const lastTrackedIndexRef = useRef<number>(currentIndex);
   const hideWpmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    paceStateRef.current = EMPTY_TRACE_PACE_STATE;
+    pendingRepositionAnchorRef.current = false;
+    setLiveWpm(null);
+  }, [unit]);
 
   useEffect(() => {
     const prevIdx = lastTrackedIndexRef.current;
@@ -97,28 +109,32 @@ export function TraceThumbRail({
       hideWpmTimerRef.current = null;
     }
 
-    if (dWords < 0 || dWords > 60) {
-      paceSamplesRef.current = [];
-      setLiveWpm(null);
-      return;
-    }
+    const isRepositionAnchor = pendingRepositionAnchorRef.current;
+    pendingRepositionAnchorRef.current = false;
+    const maxStepWords = unit === 'word' ? 2 : unit === 'phrase' ? 6 : 25;
 
-    const { samples, wpm } = recordTracePaceSample(paceSamplesRef.current, Date.now(), dWords);
-    paceSamplesRef.current = samples;
-    if (wpm !== null) {
-      setLiveWpm(wpm);
-    }
+    const nextState = recordTracePaceStep(paceStateRef.current, Date.now(), dWords, {
+      isRepositionAnchor,
+      maxStepWords,
+    });
+    paceStateRef.current = nextState;
+    setLiveWpm(nextState.wpm);
 
-    hideWpmTimerRef.current = window.setTimeout(() => {
-      setLiveWpm(null);
-      hideWpmTimerRef.current = null;
-    }, WPM_IDLE_HIDE_MS);
-  }, [currentIndex]);
+    if (nextState.wpm !== null) {
+      hideWpmTimerRef.current = window.setTimeout(() => {
+        setLiveWpm(null);
+        hideWpmTimerRef.current = null;
+      }, WPM_IDLE_HIDE_MS);
+    }
+  }, [currentIndex, unit]);
 
   useEffect(() => {
     return () => {
       if (hideWpmTimerRef.current !== null) {
         window.clearTimeout(hideWpmTimerRef.current);
+      }
+      if (chaseRafRef.current !== null) {
+        cancelAnimationFrame(chaseRafRef.current);
       }
     };
   }, []);
@@ -130,12 +146,68 @@ export function TraceThumbRail({
     ? Math.max(0, Math.min(1, activeUnitIdx / Math.max(1, stepUnits.length - 1)))
     : Math.max(0, Math.min(1, (currentIndex - pageStart) / Math.max(1, pageEnd - pageStart - 1)));
 
+  const cancelChase = () => {
+    if (chaseRafRef.current !== null) {
+      cancelAnimationFrame(chaseRafRef.current);
+      chaseRafRef.current = null;
+    }
+  };
+
+  /**
+   * Advances at most 1 word/phrase per animation frame during moderate drags
+   * (<= 6 steps) so the highlight glides across every word instead of skipping
+   * over short words in a single touch frame. Fast flicks (> 6 steps) snap.
+   */
+  const scheduleWordChase = () => {
+    if (chaseRafRef.current !== null) return;
+    const step = () => {
+      chaseRafRef.current = null;
+      const drag = dragRef.current;
+      if (!drag || drag.didTurnPage) return;
+      const diff = drag.desiredIndex - drag.lastIndex;
+      if (diff === 0) return;
+      const nextIdx = Math.abs(diff) > 6
+        ? drag.desiredIndex
+        : drag.lastIndex + Math.sign(diff);
+      drag.lastIndex = nextIdx;
+      onIndexChange(nextIdx);
+      if (drag.lastIndex !== drag.desiredIndex) {
+        chaseRafRef.current = requestAnimationFrame(step);
+      }
+    };
+    chaseRafRef.current = requestAnimationFrame(step);
+  };
+
+  const scheduleChunkChase = () => {
+    if (chaseRafRef.current !== null) return;
+    const step = () => {
+      chaseRafRef.current = null;
+      const drag = dragRef.current;
+      if (!drag || drag.didTurnPage) return;
+      const diff = drag.desiredUnitIdx - drag.lastUnitIdx;
+      if (diff === 0) return;
+      const nextUnit = Math.abs(diff) > 4
+        ? drag.desiredUnitIdx
+        : drag.lastUnitIdx + Math.sign(diff);
+      drag.lastUnitIdx = nextUnit;
+      const targetWord = stepUnits[nextUnit]?.start ?? drag.lastIndex;
+      drag.lastIndex = targetWord;
+      navigator.vibrate?.(5);
+      onIndexChange(targetWord);
+      if (drag.lastUnitIdx !== drag.desiredUnitIdx) {
+        chaseRafRef.current = requestAnimationFrame(step);
+      }
+    };
+    chaseRafRef.current = requestAnimationFrame(step);
+  };
+
   const resetDrag = () => {
+    cancelChase();
     dragRef.current = null;
     setIsDragging(false);
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    // Intentionally keep liveWpm and paceSamplesRef intact so quick finger
+    // Intentionally keep liveWpm and paceStateRef intact so quick finger
     // repositions continue the readout seamlessly instead of resetting.
   };
 
@@ -147,6 +219,7 @@ export function TraceThumbRail({
     } catch {
       /* not supported */
     }
+    cancelChase();
     const unitIdx = useChunkMode ? Math.max(0, activeUnitIdx) : 0;
     dragRef.current = {
       startY: e.clientY,
@@ -154,6 +227,8 @@ export function TraceThumbRail({
       startUnitIdx: unitIdx,
       lastIndex: currentIndex,
       lastUnitIdx: unitIdx,
+      desiredIndex: currentIndex,
+      desiredUnitIdx: unitIdx,
       isScrubbing: false,
       didTurnPage: false,
     };
@@ -172,8 +247,11 @@ export function TraceThumbRail({
       if (Math.abs(deltaY) < DRAG_THRESHOLD_PX) return;
       drag.isScrubbing = true;
       // Anchor scrubbing cleanly from the threshold crossing so the first unit
-      // doesn't jump abruptly on initial touch.
+      // doesn't jump abruptly on initial touch, and exclude lift air-time from WPM.
       drag.startY = e.clientY;
+      if (paceStateRef.current.lastStepTime !== null) {
+        pendingRepositionAnchorRef.current = true;
+      }
       return;
     }
 
@@ -186,14 +264,29 @@ export function TraceThumbRail({
         scrubDeltaY,
         pxPerStep,
         stepUnits,
-        OVERSCROLL_TURN_PX
+        OVERSCROLL_TURN_PX,
+        drag.desiredUnitIdx
       );
 
-      if (result.lineIndex !== drag.lastUnitIdx) {
-        drag.lastUnitIdx = result.lineIndex;
-        drag.lastIndex = result.targetWordIndex;
-        navigator.vibrate?.(5);
-        onIndexChange(result.targetWordIndex);
+      if (result.lineIndex !== drag.desiredUnitIdx) {
+        drag.desiredUnitIdx = result.lineIndex;
+        const diff = drag.desiredUnitIdx - drag.lastUnitIdx;
+        if (Math.abs(diff) <= 1 || Math.abs(diff) > 4) {
+          cancelChase();
+          drag.lastUnitIdx = drag.desiredUnitIdx;
+          drag.lastIndex = result.targetWordIndex;
+          navigator.vibrate?.(5);
+          onIndexChange(result.targetWordIndex);
+        } else {
+          // Step one unit immediately, then sweep smoothly across any remaining units.
+          const nextUnit = drag.lastUnitIdx + Math.sign(diff);
+          drag.lastUnitIdx = nextUnit;
+          const nextWord = stepUnits[nextUnit]?.start ?? result.targetWordIndex;
+          drag.lastIndex = nextWord;
+          navigator.vibrate?.(5);
+          onIndexChange(nextWord);
+          scheduleChunkChase();
+        }
       }
 
       setOverscrollNext(canGoNext ? result.overscrollNext : 0);
@@ -219,12 +312,24 @@ export function TraceThumbRail({
       PX_PER_WORD,
       pageStart,
       pageEnd,
-      OVERSCROLL_TURN_PX
+      OVERSCROLL_TURN_PX,
+      drag.desiredIndex
     );
 
-    if (result.targetIndex !== drag.lastIndex) {
-      drag.lastIndex = result.targetIndex;
-      onIndexChange(result.targetIndex);
+    if (result.targetIndex !== drag.desiredIndex) {
+      drag.desiredIndex = result.targetIndex;
+      const diff = drag.desiredIndex - drag.lastIndex;
+      if (Math.abs(diff) <= 1 || Math.abs(diff) > 6) {
+        cancelChase();
+        drag.lastIndex = drag.desiredIndex;
+        onIndexChange(drag.desiredIndex);
+      } else {
+        // Step one word immediately, then sweep smoothly across intermediate words.
+        const nextIdx = drag.lastIndex + Math.sign(diff);
+        drag.lastIndex = nextIdx;
+        onIndexChange(nextIdx);
+        scheduleWordChase();
+      }
     }
 
     setOverscrollNext(canGoNext ? result.overscrollNext : 0);
@@ -247,6 +352,15 @@ export function TraceThumbRail({
     e.stopPropagation();
     const drag = dragRef.current;
     const wasTap = drag !== null && !drag.isScrubbing && !drag.didTurnPage;
+    // If a smooth chase was mid-flight when lifting, settle cleanly onto desired target.
+    if (drag && !wasTap && !drag.didTurnPage) {
+      if (useChunkMode && drag.lastUnitIdx !== drag.desiredUnitIdx) {
+        const finalWord = stepUnits[drag.desiredUnitIdx]?.start;
+        if (finalWord !== undefined) onIndexChange(finalWord);
+      } else if (!useChunkMode && drag.lastIndex !== drag.desiredIndex) {
+        onIndexChange(drag.desiredIndex);
+      }
+    }
     resetDrag();
     if (wasTap) {
       navigator.vibrate?.(6);

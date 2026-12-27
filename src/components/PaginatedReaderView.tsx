@@ -19,9 +19,10 @@ import {
   findWordIndexAtPoint,
   getRsvpContextWindow,
   getSentenceBounds,
-  measureVisualLines,
+  measurePageGeometry,
   type SentenceBounds,
   type VisualLine,
+  type WordRect,
 } from '../utils/reading-modes';
 
 interface PaginatedReaderViewProps {
@@ -110,6 +111,10 @@ export function PaginatedReaderView({
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
+  const [wordRects, setWordRects] = useState<Map<number, WordRect>>(() => new Map());
+  const pacerPillRef = useRef<HTMLDivElement>(null);
+  const prevPillTopRef = useRef<number | null>(null);
+  const activeDomNodesRef = useRef<Element[]>([]);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const jumpNoticeTimerRef = useRef<number | null>(null);
 
@@ -212,21 +217,24 @@ export function PaginatedReaderView({
     setCurrentIndex,
   });
 
-  // Measure real visual line wraps on the settled page for Line-at-a-time
-  // highlighting and stepping in Spotlight and Trace modes.
+  // Single-pass DOM geometry measurement on the settled page: caches both visual
+  // lines and exact per-word glyph rects so Spotlight & Trace glide at 60–120fps
+  // with zero per-word DOM reads or full-page React re-renders.
   useLayoutEffect(() => {
     if (isRsvpPlaying || isMeasuring || (!isSpotlightMode && !isTraceMode)) {
       if (!isSpotlightMode && !isTraceMode) {
         setVisualLines([]);
+        setWordRects(new Map());
         setPageLines([]);
       }
       return;
     }
     const inner = innerRef.current;
     if (!inner) return;
-    const measured = measureVisualLines(inner);
-    setVisualLines(measured);
-    setPageLines(measured.map(l => ({ start: l.start, end: l.end })));
+    const { lines, wordRects: measuredRects } = measurePageGeometry(inner);
+    setVisualLines(lines);
+    setWordRects(measuredRects);
+    setPageLines(lines.map(l => ({ start: l.start, end: l.end })));
   }, [
     isRsvpPlaying, isMeasuring, isSpotlightMode, isTraceMode,
     renderStart, renderEnd, areaDims, fontSize, fontFamilyStr,
@@ -253,7 +261,12 @@ export function PaginatedReaderView({
     ? Math.min(100, ((currentIndex - chapterStart) / chapterLength) * 100)
     : 0;
 
-  const pageWords = words.slice(renderStart, renderEnd);
+  const pageWords = useMemo(
+    () => words.slice(renderStart, renderEnd),
+    [words, renderStart, renderEnd],
+  );
+
+  const isPacerActive = isSpotlightPlaying || isTraceMode;
 
   const phraseChunks = useMemo(() => {
     if (!isPhraseMode || visualLines.length === 0) return [];
@@ -261,22 +274,134 @@ export function PaginatedReaderView({
   }, [isPhraseMode, visualLines, words]);
 
   const activeLine = useMemo<VisualLine | null>(() => {
-    if (!isLineMode || (!isSpotlightPlaying && !isTraceMode) || visualLines.length === 0) return null;
+    if (!isLineMode || !isPacerActive || visualLines.length === 0) return null;
     const idx = findVisualLineIndex(visualLines, currentIndex);
     return idx >= 0 ? visualLines[idx] : null;
-  }, [isLineMode, isSpotlightPlaying, isTraceMode, visualLines, currentIndex]);
+  }, [isLineMode, isPacerActive, visualLines, currentIndex]);
 
   const activePhrase = useMemo<SentenceBounds | null>(() => {
-    if (!isPhraseMode || (!isSpotlightPlaying && !isTraceMode) || phraseChunks.length === 0) return null;
+    if (!isPhraseMode || !isPacerActive || phraseChunks.length === 0) return null;
     const idx = findVisualLineIndex(phraseChunks, currentIndex);
     return idx >= 0 ? phraseChunks[idx] : null;
-  }, [isPhraseMode, isSpotlightPlaying, isTraceMode, phraseChunks, currentIndex]);
+  }, [isPhraseMode, isPacerActive, phraseChunks, currentIndex]);
 
   const activeSpotlightBounds = useMemo<SentenceBounds | undefined>(() => {
-    if (!isSpotlightPlaying && !isTraceMode) return undefined;
+    if (!isPacerActive) return undefined;
     if (activeLine) return { start: activeLine.start, end: activeLine.end };
     return getSentenceBounds(words, currentIndex);
-  }, [isSpotlightPlaying, isTraceMode, activeLine, words, currentIndex]);
+  }, [isPacerActive, activeLine, words, currentIndex]);
+
+  // O(1) rect lookup for the GPU-composited Word / Phrase gliding highlight pill.
+  const activePillRect = useMemo<(WordRect & { start: number; end: number }) | null>(() => {
+    if (!isPacerActive || isLineMode || wordRects.size === 0) return null;
+    if (activePhrase) {
+      let top = Infinity;
+      let bottom = -Infinity;
+      let left = Infinity;
+      let right = -Infinity;
+      let found = false;
+      for (let i = activePhrase.start; i <= activePhrase.end; i++) {
+        const r = wordRects.get(i);
+        if (!r) continue;
+        found = true;
+        top = Math.min(top, r.top);
+        bottom = Math.max(bottom, r.bottom);
+        left = Math.min(left, r.left);
+        right = Math.max(right, r.right);
+      }
+      return found ? { top, bottom, left, right, start: activePhrase.start, end: activePhrase.end } : null;
+    }
+    const r = wordRects.get(currentIndex);
+    return r ? { ...r, start: currentIndex, end: currentIndex } : null;
+  }, [isPacerActive, isLineMode, wordRects, activePhrase, currentIndex]);
+
+  // Glide the single GPU-composited pill smoothly across words on the same line,
+  // and snap cleanly (no diagonal streak) when wrapping to a new visual line.
+  useLayoutEffect(() => {
+    const el = pacerPillRef.current;
+    if (!el || !activePillRect) {
+      prevPillTopRef.current = null;
+      return;
+    }
+    const x = Math.max(0, activePillRect.left - 3);
+    const y = Math.max(0, activePillRect.top - 2);
+    const w = Math.max(8, activePillRect.right - activePillRect.left + 6);
+    const h = Math.max(16, activePillRect.bottom - activePillRect.top + 4);
+    const sameLine = prevPillTopRef.current !== null && Math.abs(activePillRect.top - prevPillTopRef.current) <= 8;
+
+    el.style.transition = sameLine
+      ? 'transform 75ms cubic-bezier(0.22, 1, 0.36, 1), width 75ms cubic-bezier(0.22, 1, 0.36, 1), height 75ms ease-out'
+      : 'none';
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    el.style.width = `${w}px`;
+    el.style.height = `${h}px`;
+    prevPillTopRef.current = activePillRect.top;
+  }, [activePillRect]);
+
+  // Sync data-active-word / data-active-phrase attributes in O(1) on just the
+  // 1–3 active spans so moving word-by-word never re-renders the whole page.
+  useLayoutEffect(() => {
+    for (const node of activeDomNodesRef.current) {
+      node.removeAttribute('data-active-word');
+      node.removeAttribute('data-active-phrase');
+    }
+    activeDomNodesRef.current = [];
+    if (!isPacerActive || isRsvpPlaying) return;
+    const inner = innerRef.current;
+    if (!inner) return;
+
+    const touched: Element[] = [];
+    const activeWordEl = inner.querySelector(`[data-word-idx="${currentIndex}"]`);
+    if (activeWordEl) {
+      activeWordEl.setAttribute('data-active-word', 'true');
+      touched.push(activeWordEl);
+    }
+    if (activePhrase) {
+      for (let i = activePhrase.start; i <= activePhrase.end; i++) {
+        const el = i === currentIndex ? activeWordEl : inner.querySelector(`[data-word-idx="${i}"]`);
+        if (el) {
+          el.setAttribute('data-active-phrase', 'true');
+          if (el !== activeWordEl) touched.push(el);
+        }
+      }
+    }
+    activeDomNodesRef.current = touched;
+  }, [isPacerActive, isRsvpPlaying, currentIndex, activePhrase, renderStart, renderEnd, visualLines, activeSpotlightBounds]);
+
+  const spotlightStart = activeSpotlightBounds?.start;
+  const spotlightEnd = activeSpotlightBounds?.end;
+  const spotlightStyle: 'spotlight' | 'trace' | undefined = isSpotlightPlaying
+    ? 'spotlight'
+    : isTraceMode
+      ? 'trace'
+      : undefined;
+  const staticHighlightIndex = isPacerActive ? undefined : currentIndex;
+  const staticHighlightPicked = !isPacerActive && pickedIndex === currentIndex;
+  const maxImageHeight = areaDims ? Math.max(120, areaDims.h - 160) : undefined;
+  const isLineHighlightActive = activeLine !== null;
+
+  // Memoize rendered page paragraphs so advancing word-by-word within the same
+  // sentence in Spotlight/Trace does zero React span reconciliation.
+  const renderedPageContent = useMemo(
+    () => renderPageWords(pageWords, {
+      theme,
+      faces: faceFamilies(fontFamily),
+      highlightIndex: staticHighlightIndex,
+      isHighlightPicked: staticHighlightPicked,
+      spotlightBounds: spotlightStart !== undefined && spotlightEnd !== undefined
+        ? { start: spotlightStart, end: spotlightEnd }
+        : undefined,
+      spotlightStyle,
+      isLineHighlight: isLineHighlightActive,
+      maxImageHeight,
+      onImageLoad: invalidateLayout,
+    }, renderStart),
+    [
+      pageWords, theme, fontFamily, staticHighlightIndex, staticHighlightPicked,
+      spotlightStart, spotlightEnd, spotlightStyle, isLineHighlightActive,
+      maxImageHeight, invalidateLayout, renderStart,
+    ],
+  );
 
   const traceStepUnits = useMemo(
     () => (isLineMode ? visualLines : isPhraseMode ? phraseChunks : []),
@@ -865,22 +990,28 @@ export function PaginatedReaderView({
               fontSynthesis: 'weight style',
             }}
           >
-            {renderPageWords(pageWords, {
-              theme,
-              faces: faceFamilies(fontFamily),
-              highlightIndex: currentIndex,
-              isHighlightPicked: pickedIndex === currentIndex,
-              spotlightBounds: activeSpotlightBounds,
-              spotlightStyle: isSpotlightPlaying ? 'spotlight' : isTraceMode ? 'trace' : undefined,
-              isLineHighlight: activeLine !== null,
-              activePhraseBounds: activePhrase ?? undefined,
-              maxImageHeight: areaDims ? Math.max(120, areaDims.h - 160) : undefined,
-              onImageLoad: invalidateLayout,
-            }, renderStart)}
+            {renderedPageContent}
           </div>
         )}
 
-        {/* Gliding full-line highlight band for Spotlight / Trace Line mode.
+        {/* GPU-composited gliding highlight pill for Spotlight / Trace Word & Phrase modes.
+            Rendered after innerRef so `querySelector('div')` still finds the page body. */}
+        {!isRsvpPlaying && activePillRect && (
+          <div
+            ref={pacerPillRef}
+            data-testid="active-pacer-pill"
+            data-pill-start={activePillRect.start}
+            data-pill-end={activePillRect.end}
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-0 left-0 rounded-sm border-b-2 will-change-transform ${
+              theme === 'bedtime'
+                ? 'bg-amber-600/25 border-amber-500/80'
+                : 'bg-red-500/18 dark:bg-red-500/25 border-red-600/80 dark:border-red-400/85'
+            }`}
+          />
+        )}
+
+        {/* GPU-composited gliding full-line highlight band for Spotlight / Trace Line mode.
             Rendered after innerRef so `querySelector('div')` still finds the page body. */}
         {!isRsvpPlaying && activeLine && (
           <div
@@ -888,13 +1019,13 @@ export function PaginatedReaderView({
             data-line-start={activeLine.start}
             data-line-end={activeLine.end}
             aria-hidden="true"
-            className={`pointer-events-none absolute rounded-md border-l-2 transition-[top,height] duration-150 ease-out ${
+            className={`pointer-events-none absolute top-0 rounded-md border-l-2 transition-[transform,height] duration-150 ease-out will-change-transform ${
               theme === 'bedtime'
                 ? 'bg-amber-900/20 border-amber-600/70'
                 : 'bg-red-500/10 dark:bg-red-500/15 border-red-600/70 dark:border-red-500/70'
             }`}
             style={{
-              top: `${Math.max(0, activeLine.top - 3)}px`,
+              transform: `translate3d(0, ${Math.max(0, activeLine.top - 3)}px, 0)`,
               height: `${Math.max(20, activeLine.bottom - activeLine.top + 6)}px`,
               left: `${Math.max(8, effectivePaddingLeft - 10)}px`,
               right: `${Math.max(8, effectivePaddingRight - 10)}px`,

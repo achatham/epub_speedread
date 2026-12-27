@@ -97,6 +97,25 @@ export interface RailDragResult {
 }
 
 /**
+ * Applies a small deadband around half-step boundaries so micro-tremor from a
+ * fingertip resting near a word/line boundary doesn't stutter back and forth.
+ */
+export function applyStepHysteresis(
+  rawFloat: number,
+  prevStep?: number,
+  deadband: number = 0.18
+): number {
+  if (prevStep === undefined) return Math.round(rawFloat);
+  if (rawFloat > prevStep + 0.5 + deadband) {
+    return Math.round(rawFloat - deadband);
+  }
+  if (rawFloat < prevStep - 0.5 - deadband) {
+    return Math.round(rawFloat + deadband);
+  }
+  return prevStep;
+}
+
+/**
  * Maps a clutchable relative vertical drag on the tablet thumb rail into a
  * word index on the current page, plus overscroll progress for seamless page
  * turns at either boundary.
@@ -107,10 +126,12 @@ export function computeRailTarget(
   pxPerWord: number,
   pageStart: number,
   pageEnd: number,
-  overscrollPx: number = 48
+  overscrollPx: number = 48,
+  currentIndex?: number
 ): RailDragResult {
   const lastOnPage = Math.max(pageStart, pageEnd - 1);
-  const wordDelta = Math.round(deltaY / pxPerWord);
+  const prevOffset = currentIndex !== undefined ? currentIndex - startIndex : undefined;
+  const wordDelta = applyStepHysteresis(deltaY / pxPerWord, prevOffset);
   const rawTarget = startIndex + wordDelta;
   const targetIndex = Math.max(pageStart, Math.min(lastOnPage, rawTarget));
 
@@ -159,11 +180,7 @@ export function findWordIndexAtPoint(
   return picked;
 }
 
-export interface VisualLine {
-  /** Inclusive first word index on this rendered line. */
-  start: number;
-  /** Inclusive last word index on this rendered line. */
-  end: number;
+export interface WordRect {
   /** Coordinates relative to the measured page container. */
   top: number;
   bottom: number;
@@ -171,14 +188,60 @@ export interface VisualLine {
   right: number;
 }
 
+export interface VisualLine extends WordRect {
+  /** Inclusive first word index on this rendered line. */
+  start: number;
+  /** Inclusive last word index on this rendered line. */
+  end: number;
+}
+
 /**
- * Groups rendered `[data-word-idx]` spans inside `container` into visual lines
- * using their live client rects so line-at-a-time highlighting and stepping
- * match exact line wraps on any screen size, font, or margin.
+ * Measures the glyph bounding box of a `[data-word-idx]` element, excluding any
+ * leading inter-word space so gliding highlight pills hug the exact word cleanly.
  */
-export function measureVisualLines(container: HTMLElement): VisualLine[] {
+function measureSpanGlyphRect(span: Element): DOMRect | null {
+  if (span.tagName !== 'FIGURE' && typeof document !== 'undefined' && document.createRange) {
+    const firstNode = span.firstChild;
+    const lastNode = span.lastChild;
+    if (firstNode?.nodeType === Node.TEXT_NODE && lastNode?.nodeType === Node.TEXT_NODE) {
+      const firstText = firstNode.textContent ?? '';
+      const lastText = lastNode.textContent ?? '';
+      let startOffset = 0;
+      while (startOffset < firstText.length && firstText[startOffset] === ' ') {
+        startOffset += 1;
+      }
+      if (startOffset < firstText.length || firstNode !== lastNode) {
+        try {
+          const range = document.createRange();
+          range.setStart(firstNode, startOffset);
+          range.setEnd(lastNode, lastText.length);
+          const rects = range.getClientRects();
+          if (rects.length > 0) {
+            return rects[rects.length - 1];
+          }
+        } catch {
+          // Fall through to span rects
+        }
+      }
+    }
+  }
+  const rects = span.getClientRects();
+  const rect = rects.length > 0 ? rects[rects.length - 1] : span.getBoundingClientRect();
+  return rect.width === 0 && rect.height === 0 ? null : rect;
+}
+
+/**
+ * Single-pass DOM geometry measurement on a settled page: returns both exact
+ * visual line bounds and a Map of per-word glyph rects so Spotlight & Trace
+ * can glide a single GPU-composited highlight overlay in O(1) without DOM reads.
+ */
+export function measurePageGeometry(container: HTMLElement): {
+  lines: VisualLine[];
+  wordRects: Map<number, WordRect>;
+} {
   const spans = container.querySelectorAll('[data-word-idx]');
-  if (spans.length === 0) return [];
+  const wordRects = new Map<number, WordRect>();
+  if (spans.length === 0) return { lines: [], wordRects };
 
   const containerRect = container.getBoundingClientRect();
   const lines: VisualLine[] = [];
@@ -188,16 +251,15 @@ export function measureVisualLines(container: HTMLElement): VisualLine[] {
     const idx = Number(span.getAttribute('data-word-idx'));
     if (!Number.isFinite(idx)) continue;
 
-    const rects = span.getClientRects();
-    // A wrapped inline word leaves its leading space on the previous line; the
-    // last fragment rect represents the actual glyphs of this word.
-    const rect = rects.length > 0 ? rects[rects.length - 1] : span.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) continue;
+    const rect = measureSpanGlyphRect(span);
+    if (!rect || (rect.width === 0 && rect.height === 0)) continue;
 
     const top = rect.top - containerRect.top;
     const bottom = rect.bottom - containerRect.top;
     const left = rect.left - containerRect.left;
     const right = rect.right - containerRect.left;
+    wordRects.set(idx, { top, bottom, left, right });
+
     const isFigure = span.tagName === 'FIGURE';
     const parent = isFigure ? span : span.parentElement;
 
@@ -239,7 +301,16 @@ export function measureVisualLines(container: HTMLElement): VisualLine[] {
     });
   }
 
-  return lines;
+  return { lines, wordRects };
+}
+
+/**
+ * Groups rendered `[data-word-idx]` spans inside `container` into visual lines
+ * using their live client rects so line-at-a-time highlighting and stepping
+ * match exact line wraps on any screen size, font, or margin.
+ */
+export function measureVisualLines(container: HTMLElement): VisualLine[] {
+  return measurePageGeometry(container).lines;
 }
 
 /**
@@ -268,19 +339,21 @@ export interface LineRailDragResult {
 }
 
 /**
- * Maps a clutchable vertical drag on the thumb rail into a visual line index
- * (e.g. 32px per line), giving calm, jitter-free line scrubbing on glass.
+ * Maps a clutchable vertical drag on the thumb rail into a visual line or
+ * phrase index with anti-jitter hysteresis for calm scrubbing on glass.
  */
 export function computeLineRailTarget(
   startLineIdx: number,
   deltaY: number,
   pxPerLine: number,
   lines: readonly { start: number; end: number }[],
-  overscrollPx: number = 48
+  overscrollPx: number = 48,
+  currentLineIdx?: number
 ): LineRailDragResult {
   const lastLineIdx = Math.max(0, lines.length - 1);
   const clampedStart = Math.max(0, Math.min(lastLineIdx, startLineIdx));
-  const lineDelta = Math.round(deltaY / pxPerLine);
+  const prevOffset = currentLineIdx !== undefined ? currentLineIdx - clampedStart : undefined;
+  const lineDelta = applyStepHysteresis(deltaY / pxPerLine, prevOffset);
   const lineIndex = Math.max(0, Math.min(lastLineIdx, clampedStart + lineDelta));
 
   const pxToBottom = (lastLineIdx - clampedStart) * pxPerLine;
@@ -356,52 +429,110 @@ export function buildPhraseChunks(
 }
 
 export interface TracePaceSample {
-  t: number;
   words: number;
+  activeMs: number;
 }
 
+export interface TracePaceState {
+  samples: TracePaceSample[];
+  lastStepTime: number | null;
+  wpm: number | null;
+}
+
+export const EMPTY_TRACE_PACE_STATE: TracePaceState = {
+  samples: [],
+  lastStepTime: null,
+  wpm: null,
+};
+
 /**
- * Updates a rolling window of forward Trace steps so live WPM continues
- * smoothly when the reader briefly lifts and repositions their finger on the
- * rail or page (gaps <= maxGapMs), while resetting cleanly after real pauses.
+ * Updates an active-time rolling WPM window for Trace mode:
+ * - Excludes finger-reposition air-time (`isRepositionAnchor = true`) while
+ *   keeping the existing rolling window & WPM continuous.
+ * - Rejects large page/paragraph jumps (`dWords > maxStepWords`) so jumping
+ *   around the page never spikes WPM to unrealistic values.
+ * - Requires at least `minWindowMs` (1.5s) and `minWords` (5) of active reading
+ *   before displaying a reading speed so short bursts don't spike.
  */
-export function recordTracePaceSample(
-  samples: readonly TracePaceSample[],
+export function recordTracePaceStep(
+  state: TracePaceState,
   now: number,
   dWords: number,
-  maxGapMs: number = 5000,
-  windowMs: number = 8000
-): { samples: TracePaceSample[]; wpm: number | null } {
-  if (dWords <= 0) {
-    return { samples: [], wpm: null };
+  options: {
+    isRepositionAnchor?: boolean;
+    maxGapMs?: number;
+    maxActiveWindowMs?: number;
+    minWindowMs?: number;
+    minWords?: number;
+    maxStepWords?: number;
+  } = {}
+): TracePaceState {
+  const {
+    isRepositionAnchor = false,
+    maxGapMs = 8000,
+    maxActiveWindowMs = 10000,
+    minWindowMs = 1500,
+    minWords = 5,
+    maxStepWords = 25,
+  } = options;
+
+  if (dWords < 0) {
+    return EMPTY_TRACE_PACE_STATE;
+  }
+  if (dWords === 0 || dWords > maxStepWords) {
+    // Seek/jump: re-anchor timestamp without polluting or wiping the pace window.
+    return { ...state, lastStepTime: now };
   }
 
-  const prev = samples[samples.length - 1];
-  if (!prev || now - prev.t > maxGapMs) {
-    // First step after idle: anchor the start of the active stretch.
-    return { samples: [{ t: now, words: 0 }], wpm: null };
+  if (state.lastStepTime === null) {
+    return { samples: [], lastStepTime: now, wpm: null };
   }
 
-  const next = [...samples, { t: now, words: dWords }];
-  // Prune samples older than windowMs while preserving an anchor timestamp at index 0.
-  let startIdx = 0;
-  while (startIdx < next.length - 2 && now - next[startIdx + 1].t > windowMs) {
-    startIdx += 1;
+  const dtMs = now - state.lastStepTime;
+  if (dtMs > maxGapMs) {
+    // Real reading pause: start a fresh stretch anchored here.
+    return { samples: [], lastStepTime: now, wpm: null };
   }
-  const trimmed = startIdx > 0 ? next.slice(startIdx) : next;
 
-  const spanMs = now - trimmed[0].t;
+  if (isRepositionAnchor) {
+    // First movement after lifting & repositioning the finger: skip the air-time
+    // gap in the denominator while keeping prior samples and displayed WPM intact.
+    return { ...state, lastStepTime: now };
+  }
+
+  if (dtMs <= 0) {
+    return state;
+  }
+
+  // Reject sudden multi-word jumps/flicks (> 1200 WPM instantaneous) as seeks.
+  if (dWords > 1 && (dWords / dtMs) * 60000 > 1200) {
+    return { ...state, lastStepTime: now };
+  }
+
+  const nextSamples = [...state.samples, { words: dWords, activeMs: dtMs }];
+  let totalActiveMs = 0;
   let totalWords = 0;
-  for (let i = 1; i < trimmed.length; i++) {
-    totalWords += trimmed[i].words;
+  for (const s of nextSamples) {
+    totalActiveMs += s.activeMs;
+    totalWords += s.words;
   }
 
-  if (spanMs < 500 || totalWords < 2) {
-    return { samples: trimmed, wpm: null };
+  // Trim oldest samples once we exceed maxActiveWindowMs (keeping at least 1).
+  let trimIdx = 0;
+  while (trimIdx < nextSamples.length - 1 && totalActiveMs - nextSamples[trimIdx].activeMs >= maxActiveWindowMs) {
+    totalActiveMs -= nextSamples[trimIdx].activeMs;
+    totalWords -= nextSamples[trimIdx].words;
+    trimIdx += 1;
+  }
+  const trimmed = trimIdx > 0 ? nextSamples.slice(trimIdx) : nextSamples;
+
+  if (totalActiveMs < minWindowMs || totalWords < minWords) {
+    return { samples: trimmed, lastStepTime: now, wpm: state.wpm };
   }
 
-  const rawWpm = (totalWords / spanMs) * 60000;
-  const clamped = Math.min(1200, Math.max(40, rawWpm));
-  return { samples: trimmed, wpm: Math.round(clamped / 10) * 10 };
+  const rawWpm = (totalWords / totalActiveMs) * 60000;
+  const clamped = Math.min(1000, Math.max(40, rawWpm));
+  const rounded = Math.round(clamped / 10) * 10;
+  return { samples: trimmed, lastStepTime: now, wpm: rounded };
 }
 
