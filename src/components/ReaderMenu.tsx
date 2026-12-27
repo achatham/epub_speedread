@@ -30,9 +30,11 @@ export function ReaderMenu({
   const [activeTab, setActiveTab] = useState<'main' | 'toc' | 'nav'>('main');
   const activeChapterRef = useRef<HTMLButtonElement>(null);
 
-  const { wpm, setWpm, theme, toggleTheme, progressUnit } = useSettingsStore();
+  const { wpm, setWpm, theme, toggleTheme, progressUnit, readingMode, setReadingMode } = useSettingsStore();
   const { bookTitle, sections, setCurrentIndex, isReadingAloud, isSynthesizing, furthestIndex, words, currentIndex } = useReaderStore();
   const { setIsSettingsOpen, setIsBookSettingsOpen, setIsStatsOpen, setIsAskAiOpen } = useUIStore();
+
+  const activeMode = readingMode === 'spotlight' || readingMode === 'trace' ? readingMode : 'rsvp';
 
   const effectiveTotalWords = words.length;
 
@@ -124,6 +126,56 @@ export function ReaderMenu({
         <div className="flex-1 overflow-y-auto p-2">
           {activeTab === 'main' && (
             <div className="space-y-4 p-2">
+              {/* Reading Mode Selector */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10px] uppercase font-bold tracking-widest opacity-50">Reading Mode</span>
+                <div
+                  role="radiogroup"
+                  aria-label="Reading Mode"
+                  className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
+                    theme === 'bedtime'
+                      ? 'bg-zinc-950 border-zinc-900'
+                      : 'bg-zinc-100/80 dark:bg-zinc-950/60 border-zinc-200/80 dark:border-zinc-800'
+                  }`}
+                >
+                  {([
+                    { id: 'rsvp', label: 'RSVP' },
+                    { id: 'spotlight', label: 'Spotlight' },
+                    { id: 'trace', label: 'Trace' },
+                  ] as const).map((mode) => {
+                    const selected = activeMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        data-testid={`reading-mode-${mode.id}`}
+                        onClick={() => {
+                          setReadingMode(mode.id);
+                        }}
+                        className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all ${
+                          selected
+                            ? (theme === 'bedtime'
+                              ? 'bg-zinc-800 text-amber-500 shadow-sm'
+                              : 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm')
+                            : 'opacity-55 hover:opacity-90'
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] opacity-55 px-1 leading-snug">
+                  {activeMode === 'rsvp'
+                    ? 'Single-word ORP flash. Hold to peek context; swipe left to rewind a sentence.'
+                    : activeMode === 'spotlight'
+                      ? 'Guided highlight sweeps across the page so your eyes can backtrack freely.'
+                      : 'Self-paced: glide along the side thumb rail or drag directly under text.'}
+                </p>
+              </div>
+
               {/* WPM Controls */}
               <div className="flex flex-col gap-2">
                 <span className="text-[10px] uppercase font-bold tracking-widest opacity-50">Reading Speed</span>

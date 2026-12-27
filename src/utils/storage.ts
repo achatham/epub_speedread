@@ -16,6 +16,7 @@ export interface ProgressWriteResult extends RemoteProgress {
 export interface RsvpSettings {
   periodMultiplier: number;
   commaMultiplier: number;
+  paragraphMultiplier?: number;
   longWordMultiplier: number;
   tooWideMultiplier: number;
   chapterBreakDelay: number;
@@ -25,7 +26,7 @@ export interface RsvpSettings {
   previewWordCount: number;
 }
 
-export type ReadingMode = 'rsvp' | 'paginated';
+export type ReadingMode = 'rsvp' | 'spotlight' | 'trace' | 'paginated';
 
 /** Whether reading progress is reported as pages covered or minutes spent. */
 export type ProgressUnit = 'pages' | 'time';

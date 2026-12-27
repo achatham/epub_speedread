@@ -181,7 +181,9 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
             wordsReadInSessionRef.current += 1;
             totalWordsInFullSessionRef.current += 1;
             const currentWord = words[currentIndex]?.text || '';
-            const multiplier = calculateRsvpMultiplier(currentWord, rsvpSettings);
+            const isParagraphEnd = currentIndex < words.length - 1
+                && words[currentIndex + 1]?.isParagraphStart === true;
+            const multiplier = calculateRsvpMultiplier(currentWord, rsvpSettings, isParagraphEnd);
             multipliersSumInSessionRef.current += multiplier;
 
             // Periodic session save every 60 seconds of active reading

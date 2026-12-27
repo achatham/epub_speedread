@@ -16,7 +16,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
         pickedIndex, setPickedIndex
     } = useReaderStore();
     
-    const { wpm, rsvpSettings, autoLandscape } = useSettingsStore();
+    const { wpm, rsvpSettings, autoLandscape, readingMode } = useSettingsStore();
 
     const [playbackStartTime, setPlaybackStartTime] = useState<number | null>(null);
 
@@ -36,7 +36,9 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
 
             // A word the reader picked by hand is where they want to start, so
             // it is exempt from the rewind-for-context that a resume gets.
-            const nextIndex = pickedIndex === currentIndex
+            // Spotlight mode keeps the full page visible, so starting in place
+            // avoids a jarring jump back to the previous page.
+            const nextIndex = pickedIndex === currentIndex || readingMode === 'spotlight'
                 ? currentIndex
                 : getResumeIndex(currentIndex, words, sections, isChapterBreak);
             setPickedIndex(null);
@@ -56,14 +58,15 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                     console.log('Wake Lock acquired via gesture');
                 }).catch(e => console.warn('Wake Lock failed via gesture', e));
             }
+            const shouldLockLandscape = autoLandscape && readingMode !== 'spotlight';
             if (!document.fullscreenElement) {
                 document.documentElement.requestFullscreen().then(() => {
-                    if (autoLandscape && (screen.orientation as any)?.lock) {
+                    if (shouldLockLandscape && (screen.orientation as any)?.lock) {
                         (screen.orientation as any).lock('landscape').catch((e: any) => console.warn('Orientation lock failed', e));
                     }
                 }).catch(e => console.warn('Fullscreen failed via gesture', e));
             } else {
-                if (autoLandscape && (screen.orientation as any)?.lock) {
+                if (shouldLockLandscape && (screen.orientation as any)?.lock) {
                     (screen.orientation as any).lock('landscape').catch((e: any) => console.warn('Orientation lock failed', e));
                 }
             }
@@ -76,7 +79,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
             }
         }
         setIsPlaying(playing);
-    }, [isPlaying, currentIndex, words, sections, isChapterBreak, isReadingAloud, autoLandscape, pickedIndex, setPickedIndex, setIsReadingAloud, setCurrentIndex, audioPlayerRef, setIsChapterBreak, setIsHoldPaused, setIsPlaying]);
+    }, [isPlaying, currentIndex, words, sections, isChapterBreak, isReadingAloud, autoLandscape, readingMode, pickedIndex, setPickedIndex, setIsReadingAloud, setCurrentIndex, audioPlayerRef, setIsChapterBreak, setIsHoldPaused, setIsPlaying]);
 
     const navigate = useCallback((type: NavigationType) => {
         setIsChapterBreak(false);
@@ -101,7 +104,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
         }
     }, [isHoldPaused, isPlaying, playbackStartTime]);
 
-    // Main RSVP Timer loop
+    // Main RSVP / Spotlight Timer loop
     useEffect(() => {
         if (isPlaying && !isHoldPaused && playbackStartTime && words.length > 0) {
             const timeSinceRotation = Date.now() - lastRotationTimeRef.current;
@@ -118,6 +121,8 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
             } else {
                 const currentItem = words[currentIndex];
                 const currentWord = currentItem?.text || '';
+                const isParagraphEnd = currentIndex < words.length - 1
+                    && words[currentIndex + 1]?.isParagraphStart === true;
                 let effectiveWpm = wpm * rsvpSettings.vanityWpmRatio;
 
                 if (playbackStartTime && rsvpSettings.wpmRampDuration > 0) {
@@ -135,7 +140,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                     const captionTime = captionWords > 0 ? (captionWords * 60000) / Math.max(60, effectiveWpm) : 0;
                     interval = Math.max(2000, rsvpSettings.chapterBreakDelay) + captionTime;
                 } else {
-                    interval = calculateRsvpInterval(currentWord, effectiveWpm, rsvpSettings);
+                    interval = calculateRsvpInterval(currentWord, effectiveWpm, rsvpSettings, isParagraphEnd);
                 }
 
                 if (sections.some(s => s.startIndex === currentIndex + 1)) {

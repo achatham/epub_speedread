@@ -1,7 +1,8 @@
-import { useRef, useState, useEffect, useCallback } from 'react';
-import { ChevronLeft, ChevronRight, FoldHorizontal, Pause, Play, UnfoldHorizontal } from 'lucide-react';
+import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { ChevronLeft, ChevronRight, FoldHorizontal, Pause, Play, RotateCcw, UnfoldHorizontal } from 'lucide-react';
 
 import { ReaderMenu } from './ReaderMenu';
+import { TraceThumbRail } from './TraceThumbRail';
 import { MAX_PAGINATED_MARGIN, MIN_PAGINATED_MARGIN } from '../constants';
 import { splitWord } from '../utils/orp';
 import type { WordData } from '../utils/text-processing';
@@ -12,6 +13,12 @@ import { type Theme, type FontFamily } from '../stores/useSettingsStore';
 import type { NavigationType } from '../utils/navigation';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useReaderStore } from '../stores/useReaderStore';
+import {
+  findWordIndexAtPoint,
+  getRsvpContextWindow,
+  getSentenceBounds,
+  type SentenceBounds,
+} from '../utils/reading-modes';
 
 interface PaginatedReaderViewProps {
   onCloseBook: () => void;
@@ -64,19 +71,30 @@ export function PaginatedReaderView({
   const { 
     words, currentIndex, realEndIndex, furthestIndex, 
     setCurrentIndex, sections, bookTitle, 
-    isPlaying, setIsHoldPaused, isChapterBreak,
+    isPlaying, isHoldPaused, setIsHoldPaused, isChapterBreak,
     pickedIndex, setPickedIndex
   } = useReaderStore();
   const {
     theme, fontFamily, paginatedFontSize: fontSize, paginatedMargin: margin,
-    setPaginatedFontSize: onFontSizeChange, setPaginatedMargin: onMarginChange
+    readingMode, traceRailSide, rsvpSettings,
+    setPaginatedFontSize: onFontSizeChange, setPaginatedMargin: onMarginChange,
+    setTraceRailSide,
   } = useSettingsStore();
 
+  const isSpotlightMode = readingMode === 'spotlight';
+  const isTraceMode = readingMode === 'trace';
+  const isRsvpPlaying = isPlaying && !isSpotlightMode;
+  const isSpotlightPlaying = isPlaying && isSpotlightMode;
+
   const pressStartTimeRef = useRef<number | null>(null);
+  const pressStartXRef = useRef<number | null>(null);
+  const pressStartYRef = useRef<number | null>(null);
+  const didPlaybackSwipeRef = useRef<boolean>(false);
   const lastPauseTimeRef = useRef<number>(0);
   const swipeStartXRef = useRef<number | null>(null);
   const swipeStartYRef = useRef<number | null>(null);
   const isSwipingRef = useRef<boolean>(false);
+  const isTracingDirectRef = useRef<boolean>(false);
   const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
 
   const effectiveTotalWords = words.length;
@@ -85,13 +103,25 @@ export function PaginatedReaderView({
   const innerRef = useRef<HTMLDivElement>(null);
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
+  const jumpNoticeTimerRef = useRef<number | null>(null);
 
-  // The pause target freezes RSVP where it stands rather than ending playback:
-  // the word stays on screen and resuming carries on from it, where stopping
-  // would drop back to the page view and rewind to the start of the sentence.
-  // A press doesn't freeze mid-sentence, though — it arms a pending pause that
-  // lands once the displayed word is the sentence's last, so the reader isn't
-  // left hanging on half a thought.
+  const showJumpNotice = useCallback((message: string) => {
+    setJumpNotice(message);
+    if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+    jumpNoticeTimerRef.current = window.setTimeout(() => setJumpNotice(null), 700);
+  }, []);
+
+  useEffect(() => () => {
+    if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+  }, []);
+
+  // The pause target freezes RSVP/Spotlight where it stands rather than ending
+  // playback: the word stays on screen and resuming carries on from it, where
+  // stopping would drop back to the page view and rewind to the start of the
+  // sentence. A press doesn't freeze mid-sentence, though — it arms a pending
+  // pause that lands once the displayed word is the sentence's last, so the
+  // reader isn't left hanging on half a thought.
   const [isTargetPaused, setIsTargetPaused] = useState(false);
   const [isPausePending, setIsPausePending] = useState(false);
   useEffect(() => {
@@ -146,6 +176,9 @@ export function PaginatedReaderView({
   const fontFamilyStr = FONT_FAMILY_CSS[fontFamily];
   const lineHeight = Math.round(fontSize * 1.5);
 
+  const effectivePaddingLeft = isTraceMode && traceRailSide === 'left' ? Math.max(margin, 64) : margin;
+  const effectivePaddingRight = isTraceMode && traceRailSide === 'right' ? Math.max(margin, 64) : margin;
+
   const {
     renderStart,
     renderEnd,
@@ -159,10 +192,11 @@ export function PaginatedReaderView({
     pageRef: innerRef,
     currentIndex,
     isPlaying,
+    keepPageVisible: isSpotlightMode,
     words,
     sections,
     areaDims,
-    horizontalPadding: margin,
+    horizontalPadding: Math.max(effectivePaddingLeft, effectivePaddingRight),
     fontSize,
     fontFamilyStr,
     lineHeight,
@@ -191,15 +225,27 @@ export function PaginatedReaderView({
 
   const pageWords = words.slice(renderStart, renderEnd);
 
+  const activeSentenceBounds = useMemo<SentenceBounds | undefined>(() => {
+    if (!isSpotlightPlaying && !isTraceMode) return undefined;
+    return getSentenceBounds(words, currentIndex);
+  }, [isSpotlightPlaying, isTraceMode, words, currentIndex]);
+
+  const rsvpPeekContext = useMemo(() => {
+    if (!isRsvpPlaying || (!isHoldPaused && !isTargetPaused) || isChapterBreak || words[currentIndex]?.isImage) {
+      return null;
+    }
+    return getRsvpContextWindow(words, currentIndex, sections, rsvpSettings.previewWordCount);
+  }, [isRsvpPlaying, isHoldPaused, isTargetPaused, isChapterBreak, words, currentIndex, sections, rsvpSettings.previewWordCount]);
+
   // Keyboard navigation
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
-      // While RSVP is running the page keys have nothing to turn, so space
-      // becomes the keyboard equivalent of the pause target and escape is the
-      // way back out to the page view.
+      // While RSVP/Spotlight is running the page keys have nothing to turn, so
+      // space pauses in place, arrows step by sentence, and escape returns to
+      // the static page view.
       if (isPlaying) {
         if (e.key === ' ') {
           e.preventDefault();
@@ -208,6 +254,14 @@ export function PaginatedReaderView({
           e.preventDefault();
           lastPauseTimeRef.current = Date.now();
           handleSetIsPlaying(false);
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          navigate('prev-sentence');
+          showJumpNotice('← Previous sentence');
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          navigate('next-sentence');
+          showJumpNotice('Next sentence →');
         }
         return;
       }
@@ -221,7 +275,8 @@ export function PaginatedReaderView({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNextPage, navigatePrevPage, isPlaying, handleSetIsPlaying, togglePauseTarget]);
+  }, [navigateNextPage, navigatePrevPage, isPlaying, handleSetIsPlaying, togglePauseTarget, navigate, showJumpNotice]);
+
   // Theme-derived classes
   const mainBg = theme === 'bedtime' ? 'bg-black' : 'bg-white dark:bg-zinc-900';
   const mainText = theme === 'bedtime' ? 'text-stone-400' : 'text-zinc-900 dark:text-zinc-100';
@@ -244,14 +299,44 @@ export function PaginatedReaderView({
     // spurious pointercancel that would resume playback mid-hold).
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not supported */ }
     pressStartTimeRef.current = Date.now();
+    pressStartXRef.current = e.clientX;
+    pressStartYRef.current = e.clientY;
+    didPlaybackSwipeRef.current = false;
     setIsHoldPaused(true);
+  };
+
+  const handlePlaybackPointerMove = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (pressStartXRef.current === null || pressStartYRef.current === null || didPlaybackSwipeRef.current) return;
+    const deltaX = e.clientX - pressStartXRef.current;
+    const deltaY = e.clientY - pressStartYRef.current;
+    if (Math.abs(deltaX) > SWIPE_THRESHOLD_PX && Math.abs(deltaX) > Math.abs(deltaY)) {
+      didPlaybackSwipeRef.current = true;
+      if (deltaX < 0) {
+        navigate('prev-sentence');
+        showJumpNotice('← Previous sentence');
+      } else {
+        navigate('next-sentence');
+        showJumpNotice('Next sentence →');
+      }
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
     e.stopPropagation();
     if (pressStartTimeRef.current === null) return;
     const duration = Date.now() - pressStartTimeRef.current;
+    const wasSwipe = didPlaybackSwipeRef.current;
     pressStartTimeRef.current = null;
+    pressStartXRef.current = null;
+    pressStartYRef.current = null;
+    didPlaybackSwipeRef.current = false;
+
+    if (wasSwipe) {
+      setIsHoldPaused(isTargetPaused);
+      return;
+    }
+
     if (duration < 300) {
       if (isPlaying) {
         handleSetIsPlaying(false);
@@ -268,6 +353,9 @@ export function PaginatedReaderView({
     e.stopPropagation();
     if (pressStartTimeRef.current !== null) {
       pressStartTimeRef.current = null;
+      pressStartXRef.current = null;
+      pressStartYRef.current = null;
+      didPlaybackSwipeRef.current = false;
       setIsHoldPaused(isTargetPaused);
     }
   };
@@ -287,19 +375,7 @@ export function PaginatedReaderView({
   const pickWordAt = (x: number, y: number) => {
     longPressRef.current = null;
     const spans = innerRef.current?.querySelectorAll('[data-word-idx]') ?? [];
-    let picked = -1;
-    let pickedDistance = lineHeight;
-    for (const span of spans) {
-      for (const rect of span.getClientRects()) {
-        const dx = Math.max(rect.left - x, 0, x - rect.right);
-        const dy = Math.max(rect.top - y, 0, y - rect.bottom);
-        const distance = Math.hypot(dx, dy);
-        if (distance < pickedDistance) {
-          pickedDistance = distance;
-          picked = Number(span.getAttribute('data-word-idx'));
-        }
-      }
-    }
+    const picked = findWordIndexAtPoint(spans, x, y, lineHeight);
     if (picked < 0) return;
 
     setCurrentIndex(picked);
@@ -311,14 +387,37 @@ export function PaginatedReaderView({
     navigator.vibrate?.(15);
   };
 
+  /**
+   * Direct finger/stylus tracing on the page text in Trace mode. On touch
+   * screens we offset upward by nearly one line so the fingertip glides under
+   * the line of text without occluding the highlighted word.
+   */
+  const traceWordAt = (x: number, y: number, pointerType: string) => {
+    const spans = innerRef.current?.querySelectorAll('[data-word-idx]') ?? [];
+    const targetY = pointerType === 'touch' ? y - Math.round(lineHeight * 0.95) : y;
+    const picked = findWordIndexAtPoint(spans, x, targetY, lineHeight * 1.6, 2.2);
+    if (picked < 0) return;
+    setCurrentIndex(picked);
+    setPickedIndex(null);
+  };
+
   const handlePaginatedPointerDown = (e: React.PointerEvent) => {
     if (isPlaying) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    if (isTraceMode) {
+      cancelLongPress();
+      isTracingDirectRef.current = true;
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not supported */ }
+      traceWordAt(e.clientX, e.clientY, e.pointerType);
+      return;
+    }
+
     swipeStartXRef.current = e.clientX;
     swipeStartYRef.current = e.clientY;
     isSwipingRef.current = false;
 
     cancelLongPress();
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const { clientX: x, clientY: y } = e;
     longPressRef.current = { x, y, timer: window.setTimeout(() => pickWordAt(x, y), LONG_PRESS_MS) };
   };
@@ -331,7 +430,7 @@ export function PaginatedReaderView({
    * honoured by the time anything can cancel it.
    */
   const trySwipe = (clientX: number, clientY: number) => {
-    if (isPlaying || swipeStartXRef.current === null || swipeStartYRef.current === null) return;
+    if (isPlaying || isTraceMode || swipeStartXRef.current === null || swipeStartYRef.current === null) return;
 
     const deltaX = clientX - swipeStartXRef.current;
     const deltaY = clientY - swipeStartYRef.current;
@@ -348,12 +447,22 @@ export function PaginatedReaderView({
   };
 
   const handlePaginatedPointerMove = (e: React.PointerEvent) => {
+    if (isTraceMode) {
+      if (isTracingDirectRef.current) {
+        traceWordAt(e.clientX, e.clientY, e.pointerType);
+      }
+      return;
+    }
     const press = longPressRef.current;
     if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelLongPress();
     trySwipe(e.clientX, e.clientY);
   };
 
   const handlePaginatedPointerUp = (e: React.PointerEvent) => {
+    if (isTraceMode) {
+      isTracingDirectRef.current = false;
+      return;
+    }
     cancelLongPress();
     trySwipe(e.clientX, e.clientY);
     swipeStartXRef.current = null;
@@ -361,6 +470,10 @@ export function PaginatedReaderView({
   };
 
   const handlePaginatedPointerCancel = (e: React.PointerEvent) => {
+    if (isTraceMode) {
+      isTracingDirectRef.current = false;
+      return;
+    }
     cancelLongPress();
     // Last resort: the browser took the gesture before any move of ours landed.
     trySwipe(e.clientX, e.clientY);
@@ -469,6 +582,18 @@ export function PaginatedReaderView({
                 <span className={`text-xs truncate max-w-[140px] ${mutedText}`}>{chapterLabel}</span>
               </>
             )}
+            {(isSpotlightMode || isTraceMode) && (
+              <span
+                data-testid="active-mode-badge"
+                className={`text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
+                  theme === 'bedtime'
+                    ? 'border-amber-900/60 text-amber-600 bg-amber-950/30'
+                    : 'border-red-500/30 text-red-600 dark:text-red-400 bg-red-500/10'
+                }`}
+              >
+                {isSpotlightMode ? 'Spotlight' : 'Trace'}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -517,9 +642,10 @@ export function PaginatedReaderView({
       <div
         ref={readingAreaRef}
         className={`flex-1 min-h-0 overflow-hidden border-b ${borderColor} relative
-          ${isPlaying ? 'flex items-center justify-center' : ''}`}
+          ${isRsvpPlaying ? 'flex items-center justify-center' : ''}`}
         data-testid="paginated-reading-area"
         data-is-measuring={isMeasuring}
+        data-reading-mode={isSpotlightMode ? 'spotlight' : isTraceMode ? 'trace' : 'rsvp'}
         onPointerDown={handlePaginatedPointerDown}
         onPointerMove={handlePaginatedPointerMove}
         onPointerUp={handlePaginatedPointerUp}
@@ -529,23 +655,26 @@ export function PaginatedReaderView({
         // the pointer stream is cancelled before the swipe can be read.
         style={{ touchAction: 'none' }}
         onClick={() => {
+          if (isTraceMode) return;
           if (!consumeTap()) return;
           if (!isPlaying) handleSetIsPlaying(true);
         }}
       >
-        {isPlaying && (
-          <div
-            className="fixed inset-0 z-40 bg-transparent cursor-pointer"
-            style={{ touchAction: 'none' }}
-            onPointerDown={handlePointerDown}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerCancel}
-            title="Hold to pause, tap for menu"
-          />
-        )}
-
-        {isPlaying ? (
+        {isRsvpPlaying ? (
           <div className="w-full relative" style={{ minHeight: Math.max(120, currentFontSize * 1.5) }}>
+            {rsvpPeekContext && (
+              <div
+                data-testid="rsvp-peek-context"
+                className={`pointer-events-none fixed top-8 left-1/2 -translate-x-1/2 w-[min(90vw,42rem)] max-h-[30vh] overflow-hidden rounded-xl border px-4 py-3 text-sm sm:text-base leading-relaxed z-30 ${
+                  theme === 'bedtime'
+                    ? 'bg-zinc-950/95 border-zinc-800 text-stone-400'
+                    : 'bg-zinc-50/95 dark:bg-zinc-900/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 shadow-sm'
+                }`}
+              >
+                {renderPeekWords(words, rsvpPeekContext.start, rsvpPeekContext.end, rsvpPeekContext.sentenceStart, theme)}
+              </div>
+            )}
+
             {!isChapterBreak && !words[currentIndex]?.isImage && (
               <>
                 <div className={`absolute top-0 left-[40%] -translate-x-1/2 w-0.5 h-10 ${guidelinesClass}`}></div>
@@ -606,8 +735,8 @@ export function PaginatedReaderView({
             className="h-full w-full pt-8 pb-16 overflow-hidden select-none"
             style={{
               WebkitTouchCallout: 'none',
-              paddingLeft: `${margin}px`,
-              paddingRight: `${margin}px`,
+              paddingLeft: `${effectivePaddingLeft}px`,
+              paddingRight: `${effectivePaddingRight}px`,
               fontSize: `${fontSize}px`,
               lineHeight: `${lineHeight}px`,
               opacity: 1,
@@ -621,16 +750,84 @@ export function PaginatedReaderView({
               faces: faceFamilies(fontFamily),
               highlightIndex: currentIndex,
               isHighlightPicked: pickedIndex === currentIndex,
+              spotlightBounds: activeSentenceBounds,
+              spotlightStyle: isSpotlightPlaying ? 'spotlight' : isTraceMode ? 'trace' : undefined,
               maxImageHeight: areaDims ? Math.max(120, areaDims.h - 160) : undefined,
               onImageLoad: invalidateLayout,
             }, renderStart)}
           </div>
         )}
 
+        {/* Spotlight chapter interlude card */}
+        {isSpotlightPlaying && isChapterBreak && (
+          <div
+            data-testid="spotlight-chapter-break"
+            className={`absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-6 backdrop-blur-sm ${
+              theme === 'bedtime' ? 'bg-black/85' : 'bg-white/85 dark:bg-zinc-900/85'
+            }`}
+          >
+            <div className={`text-xs uppercase tracking-widest mb-3 opacity-50 font-bold ${theme === 'bedtime' ? 'text-amber-600' : 'text-zinc-500'}`}>
+              Next Chapter
+            </div>
+            <div className={`text-3xl font-serif italic ${theme === 'bedtime' ? 'text-stone-300' : 'text-zinc-800 dark:text-zinc-200'}`}>
+              {upcomingChapterTitle}
+            </div>
+          </div>
+        )}
+
+        {/* Full-screen gesture overlay during active playback (RSVP or Spotlight).
+            Rendered after innerRef so `querySelector('div')` still finds the page body. */}
+        {isPlaying && (
+          <div
+            className="fixed inset-0 z-40 bg-transparent cursor-pointer"
+            style={{ touchAction: 'none' }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePlaybackPointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            title="Hold to pause, swipe left to rewind sentence, tap to exit"
+          />
+        )}
+
+        {/* Quiet feedback toast when swiping/stepping by sentence during playback */}
+        {isPlaying && jumpNotice && (
+          <div
+            data-testid="playback-jump-notice"
+            className={`pointer-events-none fixed top-6 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full border text-xs font-medium shadow-sm ${
+              theme === 'bedtime'
+                ? 'bg-zinc-950/90 border-zinc-800 text-amber-500'
+                : 'bg-white/95 dark:bg-zinc-900/95 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+            }`}
+          >
+            {jumpNotice}
+          </div>
+        )}
+
+        {/* Large-tablet ergonomic thumb rail for Trace mode */}
+        {!isPlaying && isTraceMode && (
+          <TraceThumbRail
+            theme={theme}
+            side={traceRailSide}
+            onToggleSide={() => setTraceRailSide(traceRailSide === 'right' ? 'left' : 'right')}
+            currentIndex={currentIndex}
+            pageStart={renderStart}
+            pageEnd={pageEndIndex ?? renderEnd}
+            canGoPrev={canGoPrev}
+            canGoNext={!(pageEndIndex !== null && pageEndIndex >= words.length)}
+            onIndexChange={(idx) => {
+              setCurrentIndex(idx);
+              setPickedIndex(null);
+            }}
+            onNextPage={navigateNextPage}
+            onPrevPage={navigatePrevPage}
+          />
+        )}
+
         {/* Edge tap zones — tap the left/right margin to turn the page. Rendered
             after the text so they layer above it, and after the measured inner
-            div so `querySelector('div')` still finds the page body. */}
-        {!isPlaying && (
+            div so `querySelector('div')` still finds the page body. Disabled in
+            Trace mode so direct line-edge tracing never flips pages by accident. */}
+        {!isPlaying && !isTraceMode && (
           <>
             {canGoPrev && (
               <div
@@ -663,7 +860,7 @@ export function PaginatedReaderView({
       </div>
 
       {/* Visible pause targets — holding the screen is easy to get wrong, so
-          give RSVP an unambiguous button that stops on the press itself. The
+          give RSVP/Spotlight an unambiguous button that stops on the press itself. The
           second sits on the right edge, below the word, where a thumb holding
           a portrait tablet already rests; reaching for bottom-centre isn't. */}
       {isPlaying && ([
@@ -684,6 +881,31 @@ export function PaginatedReaderView({
           title={isTargetPaused ? 'Resume' : 'Pause'}
         >
           {isTargetPaused ? <Play size={26} className="translate-x-0.5" /> : <Pause size={26} />}
+        </button>
+      ))}
+
+      {/* Quick one-tap sentence rewind buttons while paused in place */}
+      {isPlaying && isTargetPaused && ([
+        ['rsvp-rewind-sentence', 'bottom-[4.5rem] left-[calc(50%-5.5rem)] -translate-x-1/2'],
+        ['rsvp-rewind-sentence-side', 'right-6 top-[calc(66.666%-4.5rem)] -translate-y-1/2'],
+      ] as const).map(([testId, position]) => (
+        <button
+          key={testId}
+          data-testid={testId}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            navigate('prev-sentence');
+            showJumpNotice('← Previous sentence');
+          }}
+          className={`fixed ${position} z-50 w-12 h-12 rounded-full border
+            flex items-center justify-center transition-transform active:scale-95
+            ${pausedTargetClass}`}
+          style={{ touchAction: 'none' }}
+          aria-label="Rewind sentence"
+          title="Rewind sentence"
+        >
+          <RotateCcw size={20} />
         </button>
       ))}
 
@@ -782,6 +1004,62 @@ const PICKED_CLASS: Record<Theme, string> = {
   dark: 'rounded bg-red-400/20',
   bedtime: 'rounded bg-amber-700/25',
 };
+/** Active-word pill used in Spotlight and Trace modes without altering glyph metrics. */
+const PACER_WORD_CLASS: Record<Theme, string> = {
+  light: 'rounded bg-red-500/20 text-zinc-950 underline decoration-red-500/70 decoration-2 underline-offset-4',
+  dark: 'rounded bg-red-400/25 text-white underline decoration-red-400/70 decoration-2 underline-offset-4',
+  bedtime: 'rounded bg-amber-700/35 text-amber-200 underline decoration-amber-600/80 decoration-2 underline-offset-4',
+};
+
+function renderPeekWords(
+  words: WordData[],
+  start: number,
+  end: number,
+  sentenceStart: number,
+  theme: Theme
+) {
+  const focusClass = theme === 'bedtime'
+    ? 'text-amber-500 font-semibold'
+    : 'text-red-600 dark:text-red-400 font-semibold';
+
+  const paragraphs: { word: WordData; idx: number }[][] = [];
+  let current: { word: WordData; idx: number }[] = [];
+  for (let i = start; i <= end && i < words.length; i++) {
+    const w = words[i];
+    if (w.isImage) continue;
+    if (w.isParagraphStart && current.length > 0) {
+      paragraphs.push(current);
+      current = [];
+    }
+    current.push({ word: w, idx: i });
+  }
+  if (current.length > 0) paragraphs.push(current);
+
+  return (
+    <div className="space-y-1.5">
+      {paragraphs.map((para, pIdx) => (
+        <p key={pIdx} className="m-0">
+          {pIdx === 0 && start > 0 && !words[start]?.isSentenceStart ? (
+            <span className="opacity-40">… </span>
+          ) : null}
+          {para.map(({ word, idx }, wIdx) => {
+            const space = wIdx > 0 && !word.glueLeft ? ' ' : '';
+            const toneClass = idx === end
+              ? focusClass
+              : idx >= sentenceStart
+                ? 'opacity-95'
+                : 'opacity-45';
+            return (
+              <span key={idx} className={toneClass}>
+                {space}{word.text}
+              </span>
+            );
+          })}
+        </p>
+      ))}
+    </div>
+  );
+}
 
 interface PositionedWord {
   word: WordData;
@@ -795,6 +1073,9 @@ interface RenderContext {
   highlightIndex?: number;
   /** The highlighted word was long-pressed, so make the mark unmissable. */
   isHighlightPicked?: boolean;
+  /** Active sentence range kept at full contrast in Spotlight / Trace modes. */
+  spotlightBounds?: SentenceBounds;
+  spotlightStyle?: 'spotlight' | 'trace';
   /** Max height in px so an image + caption never overflows a page. */
   maxImageHeight?: number;
   onImageLoad?: () => void;
@@ -806,8 +1087,14 @@ function renderParagraph(
   key: number,
   ctx: RenderContext
 ) {
-  const { theme, faces, highlightIndex } = ctx;
-  const highlightClass = ctx.isHighlightPicked ? `${HIGHLIGHT_CLASS} ${PICKED_CLASS[theme]}` : HIGHLIGHT_CLASS;
+  const { theme, faces, highlightIndex, spotlightBounds, spotlightStyle } = ctx;
+  const isPacerView = spotlightStyle !== undefined;
+  const highlightClass = isPacerView
+    ? PACER_WORD_CLASS[theme]
+    : ctx.isHighlightPicked
+      ? `${HIGHLIGHT_CLASS} ${PICKED_CLASS[theme]}`
+      : HIGHLIGHT_CLASS;
+  const dimClass = spotlightStyle === 'spotlight' ? 'opacity-35' : spotlightStyle === 'trace' ? 'opacity-50' : '';
   const isDivider = para.length === 1 && para[0].word.isDivider;
 
   if (isDivider) {
@@ -893,8 +1180,13 @@ function renderParagraph(
         </span>
       )}
       {para.map(({ word, globalIdx }, wIdx) => {
+        const inActiveSentence = spotlightBounds
+          ? globalIdx >= spotlightBounds.start && globalIdx <= spotlightBounds.end
+          : true;
         const wordClass = [
           globalIdx === highlightIndex ? highlightClass : '',
+          !inActiveSentence && dimClass ? dimClass : '',
+          isPacerView ? 'transition-opacity duration-150' : '',
           word.isItalic ? 'italic' : '',
           word.isBold && !style.isHeading ? 'font-bold' : '',
         ].filter(Boolean).join(' ');
@@ -905,6 +1197,7 @@ function renderParagraph(
           <span
             key={globalIdx}
             data-word-idx={globalIdx}
+            data-active-word={globalIdx === highlightIndex ? 'true' : undefined}
             className={wordClass}
             style={word.face ? { fontFamily: faces[word.face] } : undefined}
           >

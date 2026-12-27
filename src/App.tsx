@@ -45,6 +45,7 @@ function App() {
   const setSyncApiKey = useSettingsStore(state => state.setSyncApiKey);
   const setFontFamily = useSettingsStore(state => state.setFontFamily);
   const setRsvpSettings = useSettingsStore(state => state.setRsvpSettings);
+  const setReadingMode = useSettingsStore(state => state.setReadingMode);
   const setProgressUnit = useSettingsStore(state => state.setProgressUnit);
 
   // Reader Store
@@ -456,6 +457,7 @@ function App() {
           if (s.ttsSpeed) setTtsSpeed(s.ttsSpeed);
           if (s.autoLandscape !== undefined) setAutoLandscape(s.autoLandscape);
           if (s.rsvp) setRsvpSettings(normalizeRsvpSettings({ ...rsvpSettings, ...s.rsvp }));
+          if (s.readingMode) setReadingMode(s.readingMode);
           if (s.progressUnit) setProgressUnit(s.progressUnit);
           if (s.lastBookId !== undefined) setLastBookId(s.lastBookId);
 

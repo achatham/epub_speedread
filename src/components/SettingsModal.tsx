@@ -298,6 +298,14 @@ export function SettingsModal({
                     onChange={(v) => updateRsvp('commaMultiplier', v)}
                   />
                   <RsvpControl
+                    label="Paragraph Multiplier"
+                    description="Wrap-up pause at end of paragraph"
+                    value={rsvpSettings.paragraphMultiplier ?? 3.0}
+                    min={1} max={6} step={0.1}
+                    unit="x"
+                    onChange={(v) => updateRsvp('paragraphMultiplier', v)}
+                  />
+                  <RsvpControl
                     label="Long Word Multiplier"
                     description="Delay for words > 8 chars or numbers > 2 digits"
                     value={rsvpSettings.longWordMultiplier}

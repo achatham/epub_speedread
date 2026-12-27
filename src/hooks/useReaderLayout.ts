@@ -33,6 +33,8 @@ interface UseReaderLayoutProps {
   pageRef: RefObject<HTMLDivElement | null>;
   currentIndex: number;
   isPlaying: boolean;
+  /** True when the paginated page stays visible while playing (Spotlight mode). */
+  keepPageVisible?: boolean;
   words: WordData[];
   sections: Section[];
   areaDims: { w: number; h: number } | null;
@@ -111,6 +113,7 @@ export function useReaderLayout({
   pageRef,
   currentIndex,
   isPlaying,
+  keepPageVisible = false,
   words,
   sections,
   areaDims,
@@ -121,6 +124,7 @@ export function useReaderLayout({
   setCurrentIndex,
 }: UseReaderLayoutProps) {
   const [layout, setLayout] = useState<PageLayout>({ kind: 'page', start: currentIndex, end: null });
+  const isPageHidden = isPlaying && !keepPageVisible;
 
   // Pages the reader has turned past, most recent last, so that turning back
   // retraces exactly the pages they saw. An entry is only trusted if it ends
@@ -136,14 +140,14 @@ export function useReaderLayout({
   }, [areaDims?.w, areaDims?.h, horizontalPadding, fontSize, fontFamilyStr, lineHeight, words]);
 
   // Keep the page on the reading position. The position moves without a page
-  // turn when RSVP runs, when the menu or read-aloud seeks, and when progress
-  // arrives from another device; the page only moves if that left it behind.
-  const wasPlayingRef = useRef(isPlaying);
+  // turn when RSVP/Spotlight runs, when the menu or read-aloud seeks, and when
+  // progress arrives from another device; the page only moves if that left it behind.
+  const wasHiddenRef = useRef(isPageHidden);
   const wantsContextRef = useRef(false);
   useLayoutEffect(() => {
-    if (wasPlayingRef.current && !isPlaying) wantsContextRef.current = true;
-    wasPlayingRef.current = isPlaying;
-    if (isPlaying || layout.kind !== 'page') return;
+    if (wasHiddenRef.current && !isPageHidden) wantsContextRef.current = true;
+    wasHiddenRef.current = isPageHidden;
+    if (isPageHidden || layout.kind !== 'page') return;
 
     const onPage = currentIndex >= layout.start && (layout.end === null || currentIndex < layout.end);
     if (onPage) {
@@ -173,15 +177,15 @@ export function useReaderLayout({
         }
       }
     } else if (layout.end === currentIndex) {
-      // Read-aloud walked off the bottom of the page: that is a page turn.
+      // Read-aloud or Spotlight walked off the bottom of the page: that is a page turn.
       historyRef.current.push({ start: layout.start, end: layout.end });
     }
     setLayout({ kind: 'page', start, end: null });
-  }, [isPlaying, layout, currentIndex, sections, areaDims, horizontalPadding, lineHeight, fontSize, fontFamilyStr, words]);
+  }, [isPageHidden, layout, currentIndex, sections, areaDims, horizontalPadding, lineHeight, fontSize, fontFamilyStr, words]);
 
   // Measure whichever edge of the page is still undecided, from the real DOM.
   useLayoutEffect(() => {
-    if (isPlaying) return;
+    if (isPageHidden) return;
     const inner = pageRef.current;
     if (!inner || !areaDims || areaDims.w === 0 || areaDims.h === 0) return;
     if (layout.kind === 'page' && layout.end !== null) return;
@@ -218,7 +222,7 @@ export function useReaderLayout({
 
     setCurrentIndex(start);
     setLayout({ kind: 'page', start, end: null, maxEnd: layout.end });
-  }, [isPlaying, layout, areaDims, lineHeight, sections, words, pageRef, setCurrentIndex]);
+  }, [isPageHidden, layout, areaDims, lineHeight, sections, words, pageRef, setCurrentIndex]);
 
   const navigateNextPage = useCallback(() => {
     if (layout.kind !== 'page' || layout.end === null || layout.end >= words.length) return;

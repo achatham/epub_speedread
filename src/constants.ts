@@ -26,6 +26,7 @@ export const LEGACY_CHAPTER_BREAK_DELAY = 3000;
 export const DEFAULT_RSVP_SETTINGS = {
   periodMultiplier: 2.0,
   commaMultiplier: 1.5,
+  paragraphMultiplier: 3.0,
   longWordMultiplier: 1.2,
   tooWideMultiplier: 1.5,
   chapterBreakDelay: 1200,

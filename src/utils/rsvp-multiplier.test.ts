@@ -33,4 +33,16 @@ describe('calculateRsvpMultiplier', () => {
     expect(calculateRsvpMultiplier('unconventionalities', DEFAULT_RSVP_SETTINGS))
       .toBe(DEFAULT_RSVP_SETTINGS.tooWideMultiplier);
   });
+
+  it('should apply paragraph wrap-up multiplier at paragraph boundaries', () => {
+    expect(calculateRsvpMultiplier('end.', DEFAULT_RSVP_SETTINGS, true))
+      .toBe(DEFAULT_RSVP_SETTINGS.paragraphMultiplier);
+    expect(calculateRsvpMultiplier('Heading', DEFAULT_RSVP_SETTINGS, true))
+      .toBe(DEFAULT_RSVP_SETTINGS.paragraphMultiplier);
+  });
+
+  it('should combine paragraph multiplier with long word multiplier', () => {
+    expect(calculateRsvpMultiplier('unconventional.', DEFAULT_RSVP_SETTINGS, true))
+      .toBe(DEFAULT_RSVP_SETTINGS.paragraphMultiplier * DEFAULT_RSVP_SETTINGS.longWordMultiplier);
+  });
 });

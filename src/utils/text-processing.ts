@@ -113,7 +113,8 @@ export function isAbbreviation(word: string): boolean {
 
 export function calculateRsvpMultiplier(
   word: string,
-  settings: RsvpSettings
+  settings: RsvpSettings,
+  isParagraphEnd: boolean = false
 ): number {
   if (word === '* * *') {
     return settings.periodMultiplier * 3; // Long pause for section dividers
@@ -130,6 +131,13 @@ export function calculateRsvpMultiplier(
     multiplier = settings.commaMultiplier;
   } else if (TRAILING_PAUSE_CHARS_REGEX.test(word)) {
     multiplier = settings.commaMultiplier;
+  }
+
+  if (isParagraphEnd) {
+    // Paragraph boundaries need extra wrap-up time to consolidate the paragraph's
+    // mental model before starting a new thought.
+    const paragraphMultiplier = settings.paragraphMultiplier ?? 3.0;
+    multiplier = Math.max(multiplier, paragraphMultiplier);
   }
 
   const { prefix, suffix } = splitWord(word);
@@ -154,9 +162,10 @@ export function calculateRsvpMultiplier(
 export function calculateRsvpInterval(
   word: string,
   wpm: number,
-  settings: RsvpSettings
+  settings: RsvpSettings,
+  isParagraphEnd: boolean = false
 ): number {
-  const multiplier = calculateRsvpMultiplier(word, settings);
+  const multiplier = calculateRsvpMultiplier(word, settings, isParagraphEnd);
   return (60000 / wpm) * multiplier;
 }
 
