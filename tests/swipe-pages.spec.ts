@@ -28,7 +28,7 @@ async function swipe(page: any, from: { x: number; y: number }, dx: number) {
   await client.detach();
 }
 
-test('swiping the middle of the page turns pages', async ({ page }) => {
+test('touch swipes turn pages from middle and edge zones without starting RSVP', async ({ page }) => {
   await page.goto('/');
   await page.waitForFunction(() => typeof (window as any).__loadMockWords === 'function');
   await page.evaluate((words: any[]) => {
@@ -42,51 +42,20 @@ test('swiping the middle of the page turns pages', async ({ page }) => {
   const box = (await readingArea.boundingBox())!;
   const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 
-  // Swipe left (drag towards the left edge) — forward a page.
+  // Swipe left from middle — forward a page without starting RSVP.
   await swipe(page, middle, -200);
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
   await expect.poll(() => readingArea.innerText()).not.toBe(firstPageText);
+  await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
+  await expect(page.locator('[data-testid="rsvp-pause"]')).toHaveCount(0);
 
-  // Swipe right — back again.
+  // Swipe right from middle — back to first page.
   await swipe(page, middle, 200);
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
   await expect.poll(() => readingArea.innerText()).toBe(firstPageText);
-});
 
-test('a swipe does not also start RSVP playback', async ({ page }) => {
-  await page.goto('/');
-  await page.waitForFunction(() => typeof (window as any).__loadMockWords === 'function');
-  await page.evaluate((words: any[]) => {
-    (window as any).__loadMockWords(words, [{ label: 'Chapter One', startIndex: 0 }]);
-  }, MOCK_WORDS);
-
-  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
-  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
-
-  const box = (await readingArea.boundingBox())!;
-  await swipe(page, { x: box.x + box.width / 2, y: box.y + box.height / 2 }, -200);
-
-  // Still paged, not playing: the menu FAB is only rendered when paused.
-  await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
-  await expect(page.locator('[data-testid="rsvp-pause"]')).toHaveCount(0);
-});
-
-test('swiping works from the edge tap zones too', async ({ page }) => {
-  await page.goto('/');
-  await page.waitForFunction(() => typeof (window as any).__loadMockWords === 'function');
-  await page.evaluate((words: any[]) => {
-    (window as any).__loadMockWords(words, [{ label: 'Chapter One', startIndex: 0 }]);
-  }, MOCK_WORDS);
-
-  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
-  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
-  const firstPageText = await readingArea.innerText();
-
-  const box = (await readingArea.boundingBox())!;
-  // Start the drag inside the right-hand tap strip: the strip must not swallow
-  // the gesture and turn it into a tap.
+  // Swiping from inside the right-hand edge tap strip also turns the page cleanly.
   await swipe(page, { x: box.x + box.width - 30, y: box.y + box.height / 2 }, -200);
-
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
   await expect.poll(() => readingArea.innerText()).not.toBe(firstPageText);
 });

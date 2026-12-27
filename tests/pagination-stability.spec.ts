@@ -49,9 +49,8 @@ test('pagination stability: no words are skipped when paging forward and back', 
     };
   };
 
-  // Wait for layout to settle
-  await page.waitForTimeout(1000);
-  
+  // Wait for layout to settle on Chapter 3 start
+  await expect.poll(async () => (await getRange()).start).toBe(4000);
   let currentRange = await getRange();
   console.log(`Initial range: ${currentRange.start}-${currentRange.end}`);
   expect(currentRange.start).toBe(4000);
@@ -74,7 +73,7 @@ test('pagination stability: no words are skipped when paging forward and back', 
   await page.locator('button[title="Open Menu"]').click();
   await page.locator('button:has-text("Table of Contents")').click();
   await page.locator('button:has-text("Chapter 3")').click();
-  await page.waitForTimeout(1000);
+  await expect.poll(async () => (await getRange()).start).toBe(4000);
   currentRange = await getRange();
 
   // Page forward 5 times

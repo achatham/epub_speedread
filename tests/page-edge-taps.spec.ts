@@ -8,7 +8,7 @@ const MOCK_WORDS = Array.from({ length: 2000 }, (_, i) => ({
 
 const MOCK_SECTIONS = [{ label: 'Chapter One', startIndex: 0 }];
 
-async function loadBook(page: any) {
+test('tapping page edges turns pages while tapping the middle starts RSVP', async ({ page }) => {
   await page.goto('/');
   await page.waitForFunction(() => typeof (window as any).__loadMockWords === 'function');
   await page.evaluate(({ words, sections }: any) => {
@@ -18,11 +18,6 @@ async function loadBook(page: any) {
   const readingArea = page.locator('[data-testid="paginated-reading-area"]');
   await expect(readingArea).toBeVisible();
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
-  return readingArea;
-}
-
-test('tapping the page edges turns pages', async ({ page }) => {
-  const readingArea = await loadBook(page);
   const firstPageText = await readingArea.innerText();
 
   // The left zone is absent on the first page — there is nothing to go back to.
@@ -41,14 +36,9 @@ test('tapping the page edges turns pages', async ({ page }) => {
   await page.mouse.click(box.x + 20, box.y + box.height / 2);
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
   await expect.poll(() => readingArea.innerText()).toBe(firstPageText);
-});
 
-test('tapping the middle of the page still starts RSVP', async ({ page }) => {
-  const readingArea = await loadBook(page);
-  const box = (await readingArea.boundingBox())!;
-
+  // Tapping the middle of the page still starts RSVP.
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-
   await expect(page.locator('button[title="Open Menu"]')).not.toBeVisible();
   await expect(page.locator('[data-testid="rsvp-pause"]')).toBeVisible();
 });

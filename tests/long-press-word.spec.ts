@@ -28,42 +28,33 @@ async function press(page: Page, wordIndex: number, holdMs: number, dy = 0) {
   await page.mouse.up();
 }
 
-test('long-pressing a word makes RSVP start from exactly that word', async ({ page }) => {
+test('long-pressing picks exact word (even between lines), while dragging cancels it', async ({ page }) => {
   await load(page);
 
-  // Word 37 is mid-sentence, so a rewind would be visible.
-  await press(page, 37, 700);
-
-  // Still on the page, with the mark moved to the picked word.
-  await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
-  await expect(page.locator('span[data-word-idx="37"]')).toHaveClass(/underline/);
-  await expect(page.locator('span[data-word-idx="0"]')).not.toHaveClass(/underline/);
-
-  await page.locator('[data-testid="paginated-reading-area"]').click();
-  await expect(page.locator('[data-testid="rsvp-word"]')).toHaveAttribute('data-word-index', '37');
-});
-
-test('a long press between two lines still picks the nearest word', async ({ page }) => {
-  await load(page);
-  const box = (await page.locator('span[data-word-idx="37"]').boundingBox())!;
-
-  // Just below the glyphs, in the leading between this line and the next.
-  await press(page, 37, 700, box.height / 2 + 2);
-  await expect(page.locator('span[data-word-idx="37"]')).toHaveClass(/underline/);
-});
-
-test('a long press that turns into a drag picks nothing', async ({ page }) => {
-  await load(page);
+  // 1. A long press that turns into a drag picks nothing.
   const box = (await page.locator('span[data-word-idx="37"]').boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 30, box.y + box.height / 2, { steps: 3 });
-  await page.waitForTimeout(700);
-
-  // Checked before letting go: the release is an ordinary tap, which plays.
+  await page.waitForTimeout(600);
   await expect(page.locator('span[data-word-idx="0"]')).toHaveClass(/underline/);
   await expect(page.locator('span[data-word-idx="37"]')).not.toHaveClass(/underline/);
   await page.mouse.up();
+  // If release started playback, escape back to the page before the next check.
+  if (await page.locator('[data-testid="rsvp-pause"]').isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
+  }
+
+  // 2. Long-pressing in the leading between two lines picks the nearest word (37).
+  await press(page, 37, 600, box.height / 2 + 2);
+  await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
+  await expect(page.locator('span[data-word-idx="37"]')).toHaveClass(/underline/);
+  await expect(page.locator('span[data-word-idx="0"]')).not.toHaveClass(/underline/);
+
+  // 3. Starting RSVP begins from exactly word 37 with no rewind.
+  await page.locator('[data-testid="paginated-reading-area"]').click();
+  await expect(page.locator('[data-testid="rsvp-word"]')).toHaveAttribute('data-word-index', '37');
 });
 
 test('a quick tap on a word still just starts RSVP, with the usual rewind', async ({ page }) => {

@@ -1,79 +1,118 @@
 import { test, expect } from '@playwright/test';
 
-test.describe('AI Features & Dark Mode', () => {
+test.describe('AI Features, Themes, and Conversation State', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await page.waitForFunction(() => typeof (window as any).__loadMockWords === 'function');
 
-    // Load some mock words
     await page.evaluate(() => {
       (window as any).__loadMockWords([
-        { text: "Chapter", isParagraphStart: true, isSentenceStart: true },
-        { text: "One", isParagraphStart: false, isSentenceStart: false },
-        { text: "content.", isParagraphStart: false, isSentenceStart: false },
-        { text: "Chapter", isParagraphStart: true, isSentenceStart: true },
-        { text: "Two", isParagraphStart: false, isSentenceStart: false },
-        { text: "content.", isParagraphStart: false, isSentenceStart: false }
+        { text: 'Chapter', isParagraphStart: true, isSentenceStart: true },
+        { text: 'One', isParagraphStart: false, isSentenceStart: false },
+        { text: 'content.', isParagraphStart: false, isSentenceStart: false },
+        { text: 'Chapter', isParagraphStart: true, isSentenceStart: true },
+        { text: 'Two', isParagraphStart: false, isSentenceStart: false },
+        { text: 'content.', isParagraphStart: false, isSentenceStart: false },
       ], [
-        { label: "Chapter 1", startIndex: 0 },
-        { label: "Chapter 2", startIndex: 3 }
+        { label: 'Chapter 1', startIndex: 0 },
+        { label: 'Chapter 2', startIndex: 3 },
       ]);
-
-      // Set a mock API key
       localStorage.setItem('gemini_api_key', 'mock-api-key');
     });
   });
 
-  test('AI Modal respects dark mode', async ({ page }) => {
-    // Switch to dark theme
+  test('AI modal respects dark/bedtime themes, canned questions, tab inputs, and context toggle', async ({ page }) => {
+    // Switch to dark theme and verify modal styling
     await page.locator('button[title="Open Menu"]').click();
     const themeButton = page.locator('button', { hasText: 'Theme' });
     await themeButton.click(); // to dark
-
-    // Verify html has dark class
     await expect(page.locator('html')).toHaveClass(/dark/);
 
-    // Open AI Modal
     await page.locator('button', { hasText: 'Ask AI' }).click();
-
-    // Check modal background color - should be dark
-    // Use a more specific selector to avoid matching the ReaderView background
     const modalContent = page.locator('.fixed.inset-0 .bg-white, .fixed.inset-0 .dark\\:bg-zinc-900').first();
     await expect(modalContent).toBeVisible();
+    const darkBg = await modalContent.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(darkBg).not.toBe('rgb(255, 255, 255)');
+    expect(darkBg).not.toBe('oklch(1 0 0)');
 
-    const bgColor = await modalContent.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    // In Tailwind 4 / modern browsers, this might be oklch or rgb
-    // We just want to ensure it's not white
-    expect(bgColor).not.toBe('rgb(255, 255, 255)');
-    expect(bgColor).not.toBe('oklch(1 0 0)');
-  });
-
-  test('AI Modal respects bedtime mode (extra dark)', async ({ page }) => {
-    // Switch to bedtime theme
-    await page.locator('button[title="Open Menu"]').click();
-    const themeButton = page.locator('button', { hasText: 'Theme' });
-    await themeButton.click(); // to dark
-    await themeButton.click(); // to bedtime
-
-    // Verify html still has dark class (for tailwind dark: variants)
-    await expect(page.locator('html')).toHaveClass(/dark/);
-
-    // Open AI Modal
-    await page.locator('button', { hasText: 'Ask AI' }).click();
-
-    const modalContent = page.locator('.fixed.inset-0 .bg-white, .fixed.inset-0 .dark\\:bg-zinc-900').first();
-    await expect(modalContent).toBeVisible();
-    const bgColor = await modalContent.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(bgColor).not.toBe('rgb(255, 255, 255)');
-    expect(bgColor).not.toBe('oklch(1 0 0)');
-  });
-
-  test('Summary buttons are available in AI Modal', async ({ page }) => {
-    await page.locator('button[title="Open Menu"]').click();
-    await page.locator('button', { hasText: 'Ask AI' }).click();
-
+    // Canned questions
     await expect(page.getByText('What just happened?')).toBeVisible();
     await expect(page.getByText('Remind me what happened recently')).toBeVisible();
     await expect(page.getByText('Remind me what happened in this chapter so far')).not.toBeVisible();
+    await expect(page.getByText('Give me the dramatis personae so far')).not.toBeVisible();
+
+    // Context toggle
+    const recentBtn = page.getByRole('button', { name: 'Recent Chapters' });
+    const fullBtn = page.getByRole('button', { name: 'Full Book' });
+    await expect(recentBtn).toHaveClass(/bg-white|dark:bg-zinc-700/);
+    await fullBtn.click();
+    await expect(fullBtn).toHaveClass(/bg-white|dark:bg-zinc-700/);
+    await expect(recentBtn).not.toHaveClass(/bg-white|dark:bg-zinc-700/);
+
+    // Independent Ask AI vs Illustrate input state
+    const askInput = page.locator('input[placeholder*="How does the protagonist"]');
+    await askInput.fill('Question for AI');
+    await page.locator('button', { hasText: 'Illustrate' }).click();
+    const illustrateInput = page.locator('input[placeholder*="Describe a scene"]');
+    await expect(illustrateInput).toHaveValue('');
+    await illustrateInput.fill('Scene for AI');
+    await page.locator('button', { hasText: 'Ask AI' }).click();
+    await expect(askInput).toHaveValue('Question for AI');
+
+    // Close modal, switch to bedtime theme, and re-verify dark surface
+    await page.getByRole('button', { name: 'Back to book' }).click();
+    await page.locator('button[title="Open Menu"]').click();
+    await page.locator('button', { hasText: 'Theme' }).click(); // to bedtime
+    await expect(page.locator('html')).toHaveClass(/dark/);
+    await page.locator('button', { hasText: 'Ask AI' }).click();
+    await expect(modalContent).toBeVisible();
+    const bedtimeBg = await modalContent.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(bedtimeBg).not.toBe('rgb(255, 255, 255)');
+    expect(bedtimeBg).not.toBe('oklch(1 0 0)');
+  });
+
+  test('Follow-up questions feed prior exchanges back to the model', async ({ page }) => {
+    await page.locator('button[title="Open Menu"]').click();
+    await page.locator('button', { hasText: 'Ask AI' }).click();
+
+    const requestBodies: string[] = [];
+    let answerCount = 0;
+    await page.route('**://generativelanguage.googleapis.com/**', async route => {
+      requestBodies.push(route.request().postData() || '');
+      answerCount++;
+      await route.fulfill({
+        json: {
+          candidates: [{
+            content: { parts: [{ text: `Mock answer ${answerCount}` }], role: 'model' },
+            finishReason: 'STOP',
+            index: 0,
+          }],
+        },
+      });
+    });
+
+    const askInput = page.locator('input[placeholder*="How does the protagonist"]');
+    await askInput.fill('Who is Bob?');
+    await askInput.press('Enter');
+    await expect(page.getByText('Mock answer 1')).toBeVisible();
+
+    const followUpInput = page.locator('input[placeholder*="follow-up"]');
+    await expect(followUpInput).toHaveValue('');
+    await followUpInput.fill('What about Alice?');
+    await followUpInput.press('Enter');
+    await expect(page.getByText('Mock answer 2')).toBeVisible();
+
+    await expect(page.getByText('Who is Bob?')).toBeVisible();
+    await expect(page.getByText('Mock answer 1')).toBeVisible();
+    await expect(page.getByText('What about Alice?')).toBeVisible();
+
+    expect(requestBodies.length).toBe(2);
+    expect(requestBodies[1]).toContain('Who is Bob?');
+    expect(requestBodies[1]).toContain('Mock answer 1');
+    expect(requestBodies[0]).not.toContain('Earlier questions');
+
+    await page.getByRole('button', { name: 'New question' }).click();
+    await expect(page.getByText('Mock answer 2')).not.toBeVisible();
+    await expect(page.getByText('What just happened?')).toBeVisible();
   });
 });

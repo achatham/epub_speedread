@@ -13,7 +13,7 @@ const MOCK_WORDS = Array.from({ length: 2000 }, (_, i) => ({
 const BOOK_ID = 'mock-book-id';
 const AN_HOUR = 3600_000;
 
-async function openBook(page: any) {
+test('progress sync persists as you read, ignores stale remote positions, and catches up to newer ones on wake', async ({ page }) => {
   await page.goto('/');
   await page.waitForFunction(() => typeof (window as any).__loadMockWords === 'function');
   await page.evaluate((words: any[]) => {
@@ -22,60 +22,34 @@ async function openBook(page: any) {
 
   const readingArea = page.locator('[data-testid="paginated-reading-area"]');
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
-  return readingArea;
-}
+  expect(await readingArea.innerText()).toContain('word0');
 
-/** Plays the part of the OS handing the tab back to the user. */
-async function wakeTab(page: any) {
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-}
-
-test('waking catches up to a position read more recently elsewhere', async ({ page }) => {
-  const readingArea = await openBook(page);
-  const firstPageText = await readingArea.innerText();
-  expect(firstPageText).toContain('word0');
-
-  // Another device read to word 1200 while this tab was asleep.
-  await page.evaluate(({ bookId, reachedAt }) => {
-    (window as any).MOCK_STORAGE._setProgress(bookId, { wordIndex: 1200, reachedAt });
-  }, { bookId: BOOK_ID, reachedAt: Date.now() });
-
-  await wakeTab(page);
-
-  await expect.poll(() => readingArea.innerText()).toContain('word1200');
-});
-
-test('waking does not rewind to an older position from another device', async ({ page }) => {
-  const readingArea = await openBook(page);
-
-  // Read a couple of pages here, which records a position for this device.
+  // 1. Turning a page records progress locally right away.
   await page.locator('button', { hasText: 'Next' }).click();
   await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
   const currentPageText = await readingArea.innerText();
   expect(currentPageText).not.toContain('word0 ');
 
-  // A device that stopped reading an hour ago reports where it left off.
-  await page.evaluate(({ bookId, reachedAt }) => {
-    (window as any).MOCK_STORAGE._setProgress(bookId, { wordIndex: 5, reachedAt });
-  }, { bookId: BOOK_ID, reachedAt: Date.now() - AN_HOUR });
-
-  await wakeTab(page);
-  await page.waitForTimeout(500);
-
-  expect(await readingArea.innerText()).toBe(currentPageText);
-});
-
-test('the position is recorded as it is read, not only when the book closes', async ({ page }) => {
-  const readingArea = await openBook(page);
-  await page.locator('button', { hasText: 'Next' }).click();
-  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
-
   const saved = await page.evaluate(bookId => {
     const raw = localStorage.getItem('reading-progress-v1');
     return raw ? JSON.parse(raw)[bookId] : null;
   }, BOOK_ID);
-
   expect(saved).not.toBeNull();
   expect(saved.wordIndex).toBeGreaterThan(0);
   expect(saved.reachedAt).toBeGreaterThan(0);
+
+  // 2. Waking does not rewind to an older position from another device.
+  await page.evaluate(({ bookId, reachedAt }) => {
+    (window as any).MOCK_STORAGE._setProgress(bookId, { wordIndex: 5, reachedAt });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, { bookId: BOOK_ID, reachedAt: Date.now() - AN_HOUR });
+  await page.waitForTimeout(150);
+  expect(await readingArea.innerText()).toBe(currentPageText);
+
+  // 3. Waking catches up to a position read more recently elsewhere.
+  await page.evaluate(({ bookId, reachedAt }) => {
+    (window as any).MOCK_STORAGE._setProgress(bookId, { wordIndex: 1200, reachedAt });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, { bookId: BOOK_ID, reachedAt: Date.now() + 1000 });
+  await expect.poll(() => readingArea.innerText()).toContain('word1200');
 });

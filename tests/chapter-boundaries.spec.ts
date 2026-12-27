@@ -28,26 +28,25 @@ test('upload anon epub, render chapter titles bold and bound appropriately', asy
   await readerArea.waitFor({ state: 'visible', timeout: 30000 });
 
   // Wait for layout calculation to finish
-  await page.waitForTimeout(2000);
+  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false', { timeout: 15000 });
+  const nextBtn = page.locator('button[aria-label="Next page"]');
+  await expect(nextBtn).toBeEnabled();
 
   // Page 1 is now the cover image (titlepage.xhtml); advance to the first text page
-  await page.locator('button[aria-label="Next page"]').click();
-  await page.waitForTimeout(200);
+  await nextBtn.click();
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+  await expect.poll(() => readingArea.innerHTML()).toContain('font-bold');
 
   // Take a screenshot of Chapter 1
   await expect(page).toHaveScreenshot(['screenshots', 'chapter-1-rendered-epub.png']);
 
-  // Verify the title is bold and correctly bounded
-  const readingAreaText = page.locator('[data-testid="paginated-reading-area"]');
-  const innerHtml = await readingAreaText.innerHTML();
-  
-  // Chapter titles or part titles will have the bold class if parsed correctly by our updated logic 
-  expect(innerHtml).toContain('font-bold');
-
   // Navigate forward a few pages to get past the title and boundary
   for (let i = 0; i < 3; i++) {
-    await page.locator('button[aria-label="Next page"]').click();
-    await page.waitForTimeout(100);
+    const prevText = await readingArea.innerText();
+    await nextBtn.click();
+    await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+    await expect.poll(() => readingArea.innerText()).not.toBe(prevText);
   }
 
   // Take a screenshot inside the chapter 
