@@ -20,6 +20,9 @@ test('verify landing page shows about content below login', async ({ page }) => 
   await expect(githubLink).toBeVisible();
   await expect(githubLink).toHaveAttribute('href', 'https://github.com/achatham/epub_speedread');
 
-  // 6. Take screenshot
-  await expect(page).toHaveScreenshot(['screenshots', 'landing-page.png'], { fullPage: true });
+  // 6. Take screenshot (mask dynamic build ID so commit hashes/timestamps don't churn the baseline)
+  await expect(page).toHaveScreenshot(['screenshots', 'landing-page.png'], {
+    fullPage: true,
+    mask: [page.locator('footer p')],
+  });
 });
