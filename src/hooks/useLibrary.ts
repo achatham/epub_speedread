@@ -12,17 +12,23 @@ export function useLibrary(
     isSettingsLoading: boolean,
     lastBookId: string | null | undefined
 ) {
+    const library = useLibraryStore((state) => state.library);
+    const isLoadingLibrary = useLibraryStore((state) => state.isLoadingLibrary);
     const setLibrary = useLibraryStore((state) => state.setLibrary);
     const setSessions = useLibraryStore((state) => state.setSessions);
     const setIsLoadingLibrary = useLibraryStore((state) => state.setIsLoadingLibrary);
     const hasAutoOpenedRef = useRef(false);
 
-    // Initial Data Load
+    // Initial Data Load — re-runs only when the storage provider changes so
+    // settings/lastBookId updates don't trigger redundant fetches or loading flashes.
     useEffect(() => {
         if (!storageProvider) {
             setIsLoadingLibrary(false);
             return;
         }
+
+        let cancelled = false;
+        setIsLoadingLibrary(true);
 
         const loadLibrary = async () => {
             try {
@@ -34,35 +40,46 @@ export function useLibrary(
                 ]);
                 const history = await storageProvider.aggregateSessions();
 
-                setLibrary(books);
-                setSessions(history);
-
-                // Auto-open logic, only once per app session
-                if (!isSettingsLoading && books.length > 0 && !currentBookId && !hasAutoOpenedRef.current) {
-                    hasAutoOpenedRef.current = true;
-                    if (lastBookId === null) {
-                        // User closed on library page, do nothing
-                    } else if (typeof lastBookId === 'string') {
-                        // Try to open the specific book they had open
-                        const target = books.find(b => b.id === lastBookId);
-                        if (target) {
-                            handleSelectBook(target.id);
-                        }
-                    } else if (lastBookId === undefined) {
-                        // Legacy behavior: open most recent
-                        handleSelectBook(books[0].id);
-                    }
+                if (!cancelled) {
+                    setLibrary(books);
+                    setSessions(history);
                 }
             } catch (err) {
                 console.error('Failed to load library/history', err);
             } finally {
-                setIsLoadingLibrary(false);
+                if (!cancelled) {
+                    setIsLoadingLibrary(false);
+                }
             }
         };
 
         loadLibrary();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageProvider, isSettingsLoading, lastBookId, handleSelectBook]);
+
+        return () => {
+            cancelled = true;
+        };
+    }, [storageProvider, setLibrary, setSessions, setIsLoadingLibrary]);
+
+    // Auto-open logic, only once per app session after both settings and library finish loading
+    useEffect(() => {
+        if (!storageProvider || isSettingsLoading || isLoadingLibrary || library.length === 0 || currentBookId || hasAutoOpenedRef.current) {
+            return;
+        }
+
+        hasAutoOpenedRef.current = true;
+        if (lastBookId === null) {
+            // User closed on library page, do nothing
+        } else if (typeof lastBookId === 'string') {
+            // Try to open the specific book they had open
+            const target = library.find(b => b.id === lastBookId);
+            if (target) {
+                handleSelectBook(target.id);
+            }
+        } else if (lastBookId === undefined) {
+            // Legacy behavior: open most recent
+            handleSelectBook(library[0].id);
+        }
+    }, [storageProvider, isSettingsLoading, isLoadingLibrary, library, currentBookId, lastBookId, handleSelectBook]);
 
     const handleUpdateBookTitle = useCallback(async (id: string, newTitle: string) => {
         if (!storageProvider) return;

@@ -623,7 +623,7 @@ function App() {
 
 
 
-  if (user === undefined || (storageProvider && isLoading) || isLoadingLibrary) {
+  if (user === undefined || (storageProvider && (isLoading || isLoadingLibrary))) {
     return (
       <div className={`flex flex-col items-center justify-center min-h-dvh ${theme === 'bedtime' ? 'bg-black text-stone-400' : 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100'}`}>
         <div className="animate-pulse flex flex-col items-center">

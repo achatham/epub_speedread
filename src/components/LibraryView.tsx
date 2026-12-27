@@ -143,6 +143,13 @@ export function LibraryView({
           />
         </div>
 
+        {filteredBooks.length === 0 && isLoadingLibrary && (
+          <div className="text-center opacity-70 my-20 flex flex-col items-center gap-4 animate-pulse">
+            <BookOpen size={40} className="opacity-30" />
+            <p className="text-sm font-light tracking-widest uppercase">Loading library...</p>
+          </div>
+        )}
+
         {filteredBooks.length === 0 && !isLoadingLibrary && (
           <div className="text-center opacity-70 my-20 flex flex-col items-center gap-4">
             <p className="text-lg">
