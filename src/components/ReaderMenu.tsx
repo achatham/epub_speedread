@@ -30,7 +30,7 @@ export function ReaderMenu({
   const [activeTab, setActiveTab] = useState<'main' | 'toc' | 'nav'>('main');
   const activeChapterRef = useRef<HTMLButtonElement>(null);
 
-  const { wpm, setWpm, theme, toggleTheme, progressUnit, readingMode, setReadingMode } = useSettingsStore();
+  const { wpm, setWpm, theme, toggleTheme, progressUnit, readingMode, setReadingMode, pacerUnit, setPacerUnit } = useSettingsStore();
   const { bookTitle, sections, setCurrentIndex, isReadingAloud, isSynthesizing, furthestIndex, words, currentIndex } = useReaderStore();
   const { setIsSettingsOpen, setIsBookSettingsOpen, setIsStatsOpen, setIsAskAiOpen } = useUIStore();
 
@@ -167,12 +167,60 @@ export function ReaderMenu({
                     );
                   })}
                 </div>
+
+                {(activeMode === 'spotlight' || activeMode === 'trace') && (
+                  <div
+                    role="radiogroup"
+                    aria-label="Highlight Unit"
+                    className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
+                      theme === 'bedtime'
+                        ? 'bg-zinc-950 border-zinc-900'
+                        : 'bg-zinc-100/80 dark:bg-zinc-950/60 border-zinc-200/80 dark:border-zinc-800'
+                    }`}
+                  >
+                    {([
+                      { id: 'word', label: 'Word' },
+                      { id: 'phrase', label: 'Phrase' },
+                      { id: 'line', label: 'Line' },
+                    ] as const).map((unit) => {
+                      const selected = pacerUnit === unit.id;
+                      return (
+                        <button
+                          key={unit.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          data-testid={`pacer-unit-${unit.id}`}
+                          onClick={() => setPacerUnit(unit.id)}
+                          className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all ${
+                            selected
+                              ? (theme === 'bedtime'
+                                ? 'bg-zinc-800 text-amber-500 shadow-sm'
+                                : 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm')
+                              : 'opacity-55 hover:opacity-90'
+                          }`}
+                        >
+                          {unit.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <p className="text-[11px] opacity-55 px-1 leading-snug">
                   {activeMode === 'rsvp'
                     ? 'Single-word ORP flash. Hold to peek context; swipe left to rewind a sentence.'
                     : activeMode === 'spotlight'
-                      ? 'Guided highlight sweeps across the page so your eyes can backtrack freely.'
-                      : 'Self-paced: glide along the side thumb rail or drag directly under text.'}
+                      ? (pacerUnit === 'line'
+                        ? 'Highlights one full line at a time at your WPM so your eyes sweep naturally.'
+                        : pacerUnit === 'phrase'
+                          ? 'Highlights 2–3 word phrases across the page at your WPM for smooth chunk reading.'
+                          : 'Guided word highlight sweeps across the page so your eyes can backtrack freely.')
+                      : (pacerUnit === 'line'
+                        ? 'Self-paced: tap the side rail for next/prev line, drag to scrub, or tap any line.'
+                        : pacerUnit === 'phrase'
+                          ? 'Self-paced: tap or drag the side rail 2–3 words at a time, or trace directly on text.'
+                          : 'Self-paced: lift & reposition anytime on the side rail, tap to step, or trace under text.')}
                 </p>
               </div>
 

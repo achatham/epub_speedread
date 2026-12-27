@@ -52,80 +52,118 @@ test('RSVP hold-to-peek context and paused sentence rewind work without exiting 
   await expect(pauseTarget).toHaveAttribute('data-paused', 'true');
 });
 
-test('Spotlight mode paces directly on the visible page and auto-turns pages', async ({ page }) => {
+test('Spotlight mode highlights one line at a time by default and supports By Word', async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   await loadBook(page);
   await page.evaluate(() => (window as any).__setWpm?.(1200));
 
-  // Switch to Spotlight mode in ReaderMenu.
+  // Switch to Spotlight mode in ReaderMenu (defaults to By Line).
   await page.locator('button[title="Open Menu"]').click();
   await page.locator('[data-testid="reading-mode-spotlight"]').click();
-  await page.keyboard.press('Escape');
-  // Close menu backdrop if still open.
-  const closeMenuBtn = page.locator('button[title="Open Menu"]');
-  if (!(await closeMenuBtn.isVisible())) {
-    await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
-  }
-  await expect(page.locator('[data-testid="active-mode-badge"]')).toHaveText('Spotlight');
+  await expect(page.locator('[data-testid="pacer-unit-line"]')).toHaveAttribute('aria-checked', 'true');
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+  await expect(page.locator('[data-testid="active-mode-badge"]')).toContainText('Spotlight');
 
   // Tap reading area to start Spotlight playback.
   const area = page.locator('[data-testid="paginated-reading-area"]');
   await area.click();
 
-  // Full-screen RSVP word must NOT appear; the page text stays visible and paces.
+  // Full-screen RSVP word must NOT appear; full-line highlight band appears and advances by line.
   await expect(page.locator('[data-testid="rsvp-word"]')).toHaveCount(0);
   await expect(page.locator('[data-testid="rsvp-pause"]')).toBeVisible();
-
-  const activeWord = page.locator('[data-active-word="true"]');
-  await expect(activeWord).toBeVisible();
-  const startIdx = Number(await activeWord.getAttribute('data-word-idx'));
+  const lineBand = page.locator('[data-testid="active-line-band"]');
+  await expect(lineBand).toBeVisible();
+  const startLineEnd = Number(await lineBand.getAttribute('data-line-end'));
+  expect(startLineEnd).toBeGreaterThan(0);
 
   await expect.poll(async () => Number(
-    await page.locator('[data-active-word="true"]').getAttribute('data-word-idx'),
-  )).toBeGreaterThan(startIdx + 5);
+    await lineBand.getAttribute('data-line-start'),
+  )).toBeGreaterThan(startLineEnd);
 
   // Tapping exits playback back to static page with menu visible.
   await page.locator('.fixed.inset-0.z-40').click();
   await expect(page.locator('button[title="Open Menu"]')).toBeVisible();
+
+  // Switch to By Word and confirm single-word Spotlight advances without the line band.
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="pacer-unit-word"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+  await area.click();
+  await expect(page.locator('[data-testid="active-line-band"]')).toHaveCount(0);
+  await expect(page.locator('[data-active-word="true"]')).toBeVisible();
+  await page.locator('.fixed.inset-0.z-40').click();
 });
 
-test('Trace mode supports ergonomic tablet thumb rail, L/R flip, and direct text tracing', async ({ page }) => {
+test('Trace mode supports tap-to-step by line, calm rail drag, L/R flip, and By Word tracing', async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 1180 });
   await loadBook(page);
 
-  // Switch to Trace mode in ReaderMenu.
+  // Switch to Trace mode in ReaderMenu (defaults to By Line).
   await page.locator('button[title="Open Menu"]').click();
   await page.locator('[data-testid="reading-mode-trace"]').click();
   await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
 
-  await expect(page.locator('[data-testid="active-mode-badge"]')).toHaveText('Trace');
+  await expect(page.locator('[data-testid="active-mode-badge"]')).toContainText('Trace');
   const railContainer = page.locator('[data-testid="trace-thumb-rail-container"]');
   await expect(railContainer).toHaveAttribute('data-rail-side', 'right');
+  await expect(railContainer).toHaveAttribute('data-pacer-unit', 'line');
 
-  // Flip rail to the left edge for left-handed reading.
+  const lineBand = page.locator('[data-testid="active-line-band"]');
+  await expect(lineBand).toBeVisible();
+  const initialLineStart = Number(await lineBand.getAttribute('data-line-start'));
+  const initialLineEnd = Number(await lineBand.getAttribute('data-line-end'));
+  expect(initialLineEnd).toBeGreaterThan(initialLineStart);
+
+  // Flip rail to the left edge and back.
   await page.locator('[data-testid="trace-rail-flip"]').click();
   await expect(railContainer).toHaveAttribute('data-rail-side', 'left');
   await page.locator('[data-testid="trace-rail-flip"]').click();
   await expect(railContainer).toHaveAttribute('data-rail-side', 'right');
 
-  // Drag downward on the thumb rail to advance words smoothly, then drag up to backtrack.
+  // Tap main rail to advance exactly one full line (no dragging required).
   const rail = page.locator('[data-testid="trace-thumb-rail"]');
+  await rail.click();
+  const secondLineStart = Number(await lineBand.getAttribute('data-line-start'));
+  expect(secondLineStart).toBe(initialLineEnd + 1);
+
+  // Tap step-back button to return to the first line.
+  await page.locator('[data-testid="trace-rail-prev"]').click();
+  const backToFirst = Number(await lineBand.getAttribute('data-line-start'));
+  expect(backToFirst).toBe(initialLineStart);
+
+  // Drag downward on the thumb rail to scrub smoothly across multiple lines.
   const railBox = (await rail.boundingBox())!;
   const cx = railBox.x + railBox.width / 2;
-  const startY = railBox.y + 60;
-
+  const startY = railBox.y + 40;
   await page.mouse.move(cx, startY);
   await page.mouse.down();
-  await page.mouse.move(cx, startY + 90, { steps: 6 }); // ~15 words forward
-  const advancedIdx = Number(await page.locator('[data-active-word="true"]').getAttribute('data-word-idx'));
-  expect(advancedIdx).toBeGreaterThanOrEqual(10);
-
-  await page.mouse.move(cx, startY + 30, { steps: 4 }); // backtrack ~10 words
-  const backtrackedIdx = Number(await page.locator('[data-active-word="true"]').getAttribute('data-word-idx'));
-  expect(backtrackedIdx).toBeLessThan(advancedIdx);
+  await page.mouse.move(cx, startY + 110, { steps: 6 }); // ~3 lines down
+  const draggedLineStart = Number(await lineBand.getAttribute('data-line-start'));
+  expect(draggedLineStart).toBeGreaterThan(initialLineEnd);
   await page.mouse.up();
 
-  // Direct text tracing: dragging directly onto a specific word highlights it without launching RSVP.
+  // Switch to Phrase mode (2-3 words at a time) and verify multi-word phrase highlight + stepping.
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="pacer-unit-phrase"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+  await expect(page.locator('[data-testid="active-line-band"]')).toHaveCount(0);
+  await expect(railContainer).toHaveAttribute('data-pacer-unit', 'phrase');
+
+  const phraseWords = page.locator('[data-active-phrase="true"]');
+  const phraseCount = await phraseWords.count();
+  expect(phraseCount).toBeGreaterThanOrEqual(2);
+  expect(phraseCount).toBeLessThanOrEqual(3);
+  const firstPhraseStart = Number(await phraseWords.first().getAttribute('data-word-idx'));
+  await rail.click();
+  const nextPhraseStart = Number(await phraseWords.first().getAttribute('data-word-idx'));
+  expect(nextPhraseStart).toBe(firstPhraseStart + phraseCount);
+
+  // Switch to Word mode: verify direct text tap highlights exact word AND WPM continues across finger reposition.
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="pacer-unit-word"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+  await expect(page.locator('[data-testid="active-line-band"]')).toHaveCount(0);
+
   const targetSpan = page.locator('[data-word-idx="30"]');
   const targetBox = (await targetSpan.boundingBox())!;
   await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2);
@@ -135,4 +173,64 @@ test('Trace mode supports ergonomic tablet thumb rail, L/R flip, and direct text
   await expect(page.locator('[data-testid="rsvp-word"]')).toHaveCount(0);
   const directIdx = Number(await page.locator('[data-active-word="true"]').getAttribute('data-word-idx'));
   expect(directIdx).toBe(30);
+
+  // Drag on the rail in Word mode, lift briefly to reposition, and confirm WPM stays visible continuously.
+  await page.mouse.move(cx, startY);
+  await page.mouse.down();
+  for (let s = 1; s <= 5; s++) {
+    await page.waitForTimeout(140);
+    await page.mouse.move(cx, startY + s * 15);
+  }
+  await page.mouse.up();
+  await expect(page.locator('[data-testid="trace-rail-status"]')).toContainText('wpm');
+  // Brief reposition pause (250ms): WPM readout stays visible instead of resetting.
+  await page.waitForTimeout(250);
+  await expect(page.locator('[data-testid="trace-rail-status"]')).toContainText('wpm');
+});
+
+test('Trace Line mode fits cleanly on a narrow phone screen without clipping header controls', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadBook(page);
+
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="reading-mode-trace"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+
+  // Header controls must remain fully inside the 390px phone viewport.
+  const marginInc = page.locator('[data-testid="margin-increase"]');
+  const marginBox = (await marginInc.boundingBox())!;
+  expect(marginBox.x + marginBox.width).toBeLessThanOrEqual(390);
+
+  // Tapping the phone bezel rail advances one line cleanly.
+  const lineBand = page.locator('[data-testid="active-line-band"]');
+  await expect(lineBand).toBeVisible();
+  const line1End = Number(await lineBand.getAttribute('data-line-end'));
+  await page.locator('[data-testid="trace-thumb-rail"]').click();
+  const line2Start = Number(await lineBand.getAttribute('data-line-start'));
+  expect(line2Start).toBe(line1End + 1);
+});
+
+test('StatsView breaks out Spotlight and Trace stats separately by reading mode', async ({ page }) => {
+  await loadBook(page);
+  const now = Date.now();
+  const mockSessions = [
+    { id: '1', bookId: 'mock-book-id', bookTitle: 'Mock Book', startTime: now - 300_000, endTime: now - 240_000, type: 'rsvp', durationSeconds: 60, wordsRead: 360, startWordIndex: 0, endWordIndex: 360 },
+    { id: '2', bookId: 'mock-book-id', bookTitle: 'Mock Book', startTime: now - 200_000, endTime: now - 140_000, type: 'spotlight', durationSeconds: 60, wordsRead: 300, startWordIndex: 360, endWordIndex: 660 },
+    { id: '3', bookId: 'mock-book-id', bookTitle: 'Mock Book', startTime: now - 100_000, endTime: now - 40_000, type: 'trace', durationSeconds: 60, wordsRead: 240, startWordIndex: 660, endWordIndex: 900 },
+  ];
+  // Wait for initial MOCK_STORAGE load to settle, then populate mock sessions.
+  await page.waitForTimeout(100);
+  await page.evaluate(({ words, sections, sessions }) => {
+    (window as any).__loadMockWords(words, sections, sessions);
+  }, { words: MOCK_WORDS.slice(0, 40), sections: MOCK_SECTIONS, sessions: mockSessions });
+
+  await page.locator('button[title="Open Menu"]').click();
+  await page.click('button:has-text("Stats")');
+  await expect(page.getByRole('heading', { name: 'Reading Stats' })).toBeVisible();
+
+  await page.click('button:has-text("Overall History")');
+  await expect(page.locator('[data-testid="stats-mode-breakdown"]')).toBeVisible();
+  await expect(page.locator('[data-testid="stats-mode-rsvp"]')).toContainText('360 wpm');
+  await expect(page.locator('[data-testid="stats-mode-spotlight"]')).toContainText('300 wpm');
+  await expect(page.locator('[data-testid="stats-mode-trace"]')).toContainText('240 wpm');
 });

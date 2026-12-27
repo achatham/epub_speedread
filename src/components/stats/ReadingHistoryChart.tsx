@@ -36,7 +36,10 @@ export function ReadingHistoryChart({
     const paddingBottom = 30;
 
     // A floor keeps a single short session from filling the chart.
-    const maxValue = Math.max(15, ...sortedData.map(d => d.rsvp + d.paginated + d.listen));
+    const maxValue = Math.max(
+        15,
+        ...sortedData.map(d => d.rsvp + d.spotlight + d.trace + d.paginated + d.listen)
+    );
     const totalBars = sortedData.length;
     const chartWidth = width - paddingLeft - paddingRight;
 
@@ -68,29 +71,49 @@ export function ReadingHistoryChart({
                 {/* Bars */}
                 {sortedData.map((d, i) => {
                     const x = paddingLeft + i * (oBarWidth + oGap) + oGap / 2;
-                    const rsvpH = (d.rsvp / maxValue) * (height - paddingTop - paddingBottom);
-                    const paginatedH = (d.paginated / maxValue) * (height - paddingTop - paddingBottom);
-                    const listenH = (d.listen / maxValue) * (height - paddingTop - paddingBottom);
+                    const scale = (height - paddingTop - paddingBottom) / maxValue;
+                    const rsvpH = d.rsvp * scale;
+                    const spotlightH = d.spotlight * scale;
+                    const traceH = d.trace * scale;
+                    const paginatedH = d.paginated * scale;
+                    const listenH = d.listen * scale;
+                    const totalH = rsvpH + spotlightH + traceH + paginatedH + listenH;
+                    const totalVal = d.rsvp + d.spotlight + d.trace + d.paginated + d.listen;
+                    const baseY = height - paddingBottom;
 
                     return (
                         <g key={d.key} className="group/bar">
                             {/* Listening (Purple) */}
                             <rect
-                                x={x} y={height - paddingBottom - rsvpH - paginatedH - listenH}
+                                x={x} y={baseY - totalH}
                                 width={oBarWidth} height={listenH}
                                 fill="#a855f7" rx="1"
                                 className="opacity-80 group-hover/bar:opacity-100 transition-opacity"
                             />
                             {/* Paginated (Blue) */}
                             <rect
-                                x={x} y={height - paddingBottom - rsvpH - paginatedH}
+                                x={x} y={baseY - rsvpH - spotlightH - traceH - paginatedH}
                                 width={oBarWidth} height={paginatedH}
                                 fill="#3b82f6" rx="1"
                                 className="opacity-80 group-hover/bar:opacity-100 transition-opacity"
                             />
+                            {/* Trace (Emerald) */}
+                            <rect
+                                x={x} y={baseY - rsvpH - spotlightH - traceH}
+                                width={oBarWidth} height={traceH}
+                                fill="#10b981" rx="1"
+                                className="opacity-80 group-hover/bar:opacity-100 transition-opacity"
+                            />
+                            {/* Spotlight (Amber) */}
+                            <rect
+                                x={x} y={baseY - rsvpH - spotlightH}
+                                width={oBarWidth} height={spotlightH}
+                                fill="#f59e0b" rx="1"
+                                className="opacity-80 group-hover/bar:opacity-100 transition-opacity"
+                            />
                             {/* RSVP (Red) */}
                             <rect
-                                x={x} y={height - paddingBottom - rsvpH}
+                                x={x} y={baseY - rsvpH}
                                 width={oBarWidth} height={rsvpH}
                                 fill={theme === 'bedtime' ? '#d97706' : '#ef4444'} rx="1"
                                 className="opacity-80 group-hover/bar:opacity-100 transition-opacity"
@@ -98,9 +121,9 @@ export function ReadingHistoryChart({
 
                             {/* Tooltip */}
                             <g className="opacity-0 group-hover/bar:opacity-100 pointer-events-none transition-opacity">
-                                <rect x={x + oBarWidth / 2 - 35} y={height - paddingBottom - rsvpH - paginatedH - listenH - 30} width="70" height="22" rx="4" className="fill-zinc-800 dark:fill-zinc-100" />
-                                <text x={x + oBarWidth / 2} y={height - paddingBottom - rsvpH - paginatedH - listenH - 16} textAnchor="middle" className="text-[9px] font-bold fill-white dark:fill-zinc-900">
-                                    {d.key}: {Math.round(d.rsvp + d.paginated + d.listen)}{tickSuffix}
+                                <rect x={x + oBarWidth / 2 - 35} y={baseY - totalH - 30} width="70" height="22" rx="4" className="fill-zinc-800 dark:fill-zinc-100" />
+                                <text x={x + oBarWidth / 2} y={baseY - totalH - 16} textAnchor="middle" className="text-[9px] font-bold fill-white dark:fill-zinc-900">
+                                    {d.key}: {Math.round(totalVal)}{tickSuffix}
                                 </text>
                             </g>
                         </g>

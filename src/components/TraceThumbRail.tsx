@@ -1,43 +1,68 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, ChevronDown, ChevronUp } from 'lucide-react';
 import type { Theme } from '../stores/useSettingsStore';
-import { computeRailTarget } from '../utils/reading-modes';
+import type { PacerUnit } from '../utils/storage';
+import {
+  computeLineRailTarget,
+  computeRailTarget,
+  findVisualLineIndex,
+  recordTracePaceSample,
+  type TracePaceSample,
+} from '../utils/reading-modes';
 
 interface TraceThumbRailProps {
   theme: Theme;
   side: 'right' | 'left';
+  unit: PacerUnit;
   onToggleSide: () => void;
   currentIndex: number;
   pageStart: number;
   pageEnd: number;
+  /** Active phrase or visual-line spans on the current page (empty in Word mode). */
+  stepUnits: readonly { start: number; end: number }[];
   canGoPrev: boolean;
   canGoNext: boolean;
   onIndexChange: (index: number) => void;
+  onStepForward: () => void;
+  onStepBackward: () => void;
   onNextPage: () => void;
   onPrevPage: () => void;
 }
 
-/** Vertical thumb drag distance (CSS px) that advances or rewinds one word. */
-const PX_PER_WORD = 6;
+/** Vertical drag distance (CSS px) per single word in Word mode. */
+const PX_PER_WORD = 10;
+/** Vertical drag distance (CSS px) per 2–3 word phrase in Phrase mode. */
+const PX_PER_PHRASE = 18;
+/** Vertical drag distance (CSS px) per visual line in Line mode. */
+const PX_PER_LINE = 32;
+/** Drag movement threshold (CSS px) separating a quick tap from continuous scrubbing. */
+const DRAG_THRESHOLD_PX = 10;
 /** Extra drag past the page boundary (CSS px) required to flip the page. */
 const OVERSCROLL_TURN_PX = 48;
+/** How long the quiet WPM readout stays up after lifting/pausing so finger repositions stay continuous. */
+const WPM_IDLE_HIDE_MS = 3500;
 
 /**
- * Clutchable thumb-zone trackpad docked along the left or right bezel for
- * large tablets. Dragging down glides the highlight forward word-by-word
- * without covering the text or reaching across the screen; dragging up
- * backtracks immediately; lifting rests in place so you can re-clutch higher.
+ * Ergonomic side-bezel control for Trace mode on both phones and large tablets:
+ * - Tap the main rail body -> advance 1 word, 1 phrase, or 1 line
+ * - Tap the upper button -> step back 1 word, 1 phrase, or 1 line
+ * - Drag vertically on the rail -> scrub smoothly; lift & reposition anytime without losing WPM
+ * - Overscroll past page start/end -> turn page automatically
  */
 export function TraceThumbRail({
   theme,
   side,
+  unit,
   onToggleSide,
   currentIndex,
   pageStart,
   pageEnd,
+  stepUnits,
   canGoPrev,
   canGoNext,
   onIndexChange,
+  onStepForward,
+  onStepBackward,
   onNextPage,
   onPrevPage,
 }: TraceThumbRailProps) {
@@ -49,21 +74,69 @@ export function TraceThumbRail({
   const dragRef = useRef<{
     startY: number;
     startIndex: number;
+    startUnitIdx: number;
     lastIndex: number;
-    lastMoveTime: number;
-    smoothedWpm: number | null;
+    lastUnitIdx: number;
+    isScrubbing: boolean;
     didTurnPage: boolean;
   } | null>(null);
 
-  const pageSpan = Math.max(1, pageEnd - pageStart - 1);
-  const pageFraction = Math.max(0, Math.min(1, (currentIndex - pageStart) / pageSpan));
+  // Rolling WPM tracker persists across finger lifts/repositions, taps, and direct page tracing.
+  const paceSamplesRef = useRef<TracePaceSample[]>([]);
+  const lastTrackedIndexRef = useRef<number>(currentIndex);
+  const hideWpmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const prevIdx = lastTrackedIndexRef.current;
+    lastTrackedIndexRef.current = currentIndex;
+    const dWords = currentIndex - prevIdx;
+    if (dWords === 0) return;
+
+    if (hideWpmTimerRef.current !== null) {
+      window.clearTimeout(hideWpmTimerRef.current);
+      hideWpmTimerRef.current = null;
+    }
+
+    if (dWords < 0 || dWords > 60) {
+      paceSamplesRef.current = [];
+      setLiveWpm(null);
+      return;
+    }
+
+    const { samples, wpm } = recordTracePaceSample(paceSamplesRef.current, Date.now(), dWords);
+    paceSamplesRef.current = samples;
+    if (wpm !== null) {
+      setLiveWpm(wpm);
+    }
+
+    hideWpmTimerRef.current = window.setTimeout(() => {
+      setLiveWpm(null);
+      hideWpmTimerRef.current = null;
+    }, WPM_IDLE_HIDE_MS);
+  }, [currentIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (hideWpmTimerRef.current !== null) {
+        window.clearTimeout(hideWpmTimerRef.current);
+      }
+    };
+  }, []);
+
+  const useChunkMode = (unit === 'line' || unit === 'phrase') && stepUnits.length > 0;
+  const activeUnitIdx = useChunkMode ? findVisualLineIndex(stepUnits, currentIndex) : -1;
+
+  const pageFraction = useChunkMode
+    ? Math.max(0, Math.min(1, activeUnitIdx / Math.max(1, stepUnits.length - 1)))
+    : Math.max(0, Math.min(1, (currentIndex - pageStart) / Math.max(1, pageEnd - pageStart - 1)));
 
   const resetDrag = () => {
     dragRef.current = null;
     setIsDragging(false);
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    setLiveWpm(null);
+    // Intentionally keep liveWpm and paceSamplesRef intact so quick finger
+    // repositions continue the readout seamlessly instead of resetting.
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -74,12 +147,14 @@ export function TraceThumbRail({
     } catch {
       /* not supported */
     }
+    const unitIdx = useChunkMode ? Math.max(0, activeUnitIdx) : 0;
     dragRef.current = {
       startY: e.clientY,
       startIndex: currentIndex,
+      startUnitIdx: unitIdx,
       lastIndex: currentIndex,
-      lastMoveTime: Date.now(),
-      smoothedWpm: null,
+      lastUnitIdx: unitIdx,
+      isScrubbing: false,
       didTurnPage: false,
     };
     setIsDragging(true);
@@ -93,9 +168,54 @@ export function TraceThumbRail({
     if (!drag || drag.didTurnPage) return;
 
     const deltaY = e.clientY - drag.startY;
+    if (!drag.isScrubbing) {
+      if (Math.abs(deltaY) < DRAG_THRESHOLD_PX) return;
+      drag.isScrubbing = true;
+      // Anchor scrubbing cleanly from the threshold crossing so the first unit
+      // doesn't jump abruptly on initial touch.
+      drag.startY = e.clientY;
+      return;
+    }
+
+    const scrubDeltaY = e.clientY - drag.startY;
+
+    if (useChunkMode) {
+      const pxPerStep = unit === 'line' ? PX_PER_LINE : PX_PER_PHRASE;
+      const result = computeLineRailTarget(
+        drag.startUnitIdx,
+        scrubDeltaY,
+        pxPerStep,
+        stepUnits,
+        OVERSCROLL_TURN_PX
+      );
+
+      if (result.lineIndex !== drag.lastUnitIdx) {
+        drag.lastUnitIdx = result.lineIndex;
+        drag.lastIndex = result.targetWordIndex;
+        navigator.vibrate?.(5);
+        onIndexChange(result.targetWordIndex);
+      }
+
+      setOverscrollNext(canGoNext ? result.overscrollNext : 0);
+      setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
+
+      if (result.shouldTurnNext && canGoNext) {
+        drag.didTurnPage = true;
+        navigator.vibrate?.(12);
+        onNextPage();
+        resetDrag();
+      } else if (result.shouldTurnPrev && canGoPrev) {
+        drag.didTurnPage = true;
+        navigator.vibrate?.(12);
+        onPrevPage();
+        resetDrag();
+      }
+      return;
+    }
+
     const result = computeRailTarget(
       drag.startIndex,
-      deltaY,
+      scrubDeltaY,
       PX_PER_WORD,
       pageStart,
       pageEnd,
@@ -103,21 +223,7 @@ export function TraceThumbRail({
     );
 
     if (result.targetIndex !== drag.lastIndex) {
-      const now = Date.now();
-      const dtMs = now - drag.lastMoveTime;
-      const dWords = result.targetIndex - drag.lastIndex;
-      if (dWords > 0 && dtMs >= 40) {
-        const instantWpm = Math.min(1200, Math.max(40, (dWords / dtMs) * 60000));
-        drag.smoothedWpm = drag.smoothedWpm === null
-          ? instantWpm
-          : drag.smoothedWpm * 0.75 + instantWpm * 0.25;
-        setLiveWpm(Math.round(drag.smoothedWpm / 10) * 10);
-      } else if (dWords < 0) {
-        drag.smoothedWpm = null;
-        setLiveWpm(null);
-      }
       drag.lastIndex = result.targetIndex;
-      drag.lastMoveTime = now;
       onIndexChange(result.targetIndex);
     }
 
@@ -137,7 +243,18 @@ export function TraceThumbRail({
     }
   };
 
-  const handlePointerEnd = (e: React.PointerEvent) => {
+  const handlePointerUp = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const drag = dragRef.current;
+    const wasTap = drag !== null && !drag.isScrubbing && !drag.didTurnPage;
+    resetDrag();
+    if (wasTap) {
+      navigator.vibrate?.(6);
+      onStepForward();
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent) => {
     e.stopPropagation();
     resetDrag();
   };
@@ -153,14 +270,16 @@ export function TraceThumbRail({
     ? 'bg-zinc-900 border-zinc-800 text-amber-500'
     : 'bg-white/95 dark:bg-zinc-900/95 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200';
 
-  const sidePosition = side === 'right' ? 'right-2' : 'left-2';
-  const badgeSide = side === 'right' ? 'right-14' : 'left-14';
+  const sidePosition = side === 'right' ? 'right-1.5 sm:right-2' : 'left-1.5 sm:left-2';
+  const badgeSide = side === 'right' ? 'right-12 sm:right-16' : 'left-12 sm:left-16';
+  const showStatusBadge = (isDragging && (overscrollNext > 0.1 || overscrollPrev > 0.1)) || liveWpm !== null;
 
   return (
     <div
       data-testid="trace-thumb-rail-container"
       data-rail-side={side}
-      className={`absolute ${sidePosition} top-[18%] bottom-6 z-30 flex flex-col items-center gap-2 select-none`}
+      data-pacer-unit={unit}
+      className={`absolute ${sidePosition} top-[10%] sm:top-[16%] bottom-3 sm:bottom-5 z-30 flex flex-col items-center gap-1.5 sm:gap-2 select-none`}
       onClick={(e) => e.stopPropagation()}
     >
       <button
@@ -171,36 +290,54 @@ export function TraceThumbRail({
           onToggleSide();
         }}
         onPointerDown={(e) => e.stopPropagation()}
-        className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors opacity-65 hover:opacity-100 ${railChrome}`}
+        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-colors opacity-65 hover:opacity-100 ${railChrome}`}
         title={side === 'right' ? 'Move thumb rail to left side' : 'Move thumb rail to right side'}
         aria-label={side === 'right' ? 'Move thumb rail to left side' : 'Move thumb rail to right side'}
       >
-        <ArrowLeftRight size={14} />
+        <ArrowLeftRight size={13} />
       </button>
 
+      {/* Dedicated step-back tap button */}
+      <button
+        type="button"
+        data-testid="trace-rail-prev"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          navigator.vibrate?.(6);
+          onStepBackward();
+        }}
+        style={{ touchAction: 'none' }}
+        className={`w-10 h-9 sm:w-12 sm:h-11 rounded-full border backdrop-blur-sm flex items-center justify-center transition-transform active:scale-95 opacity-80 hover:opacity-100 ${railChrome}`}
+        title={unit === 'line' ? 'Previous line' : unit === 'phrase' ? 'Previous phrase' : 'Previous word'}
+        aria-label={unit === 'line' ? 'Previous line' : unit === 'phrase' ? 'Previous phrase' : 'Previous word'}
+      >
+        <ChevronUp size={17} />
+      </button>
+
+      {/* Main tap-to-advance + smooth drag scrubber */}
       <div
         data-testid="trace-thumb-rail"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd}
-        onPointerCancel={handlePointerEnd}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         style={{ touchAction: 'none' }}
-        className={`relative flex-1 w-11 rounded-full border backdrop-blur-sm flex flex-col items-center justify-between py-2.5 cursor-ns-resize transition-colors ${
+        className={`relative flex-1 w-10 sm:w-12 rounded-full border backdrop-blur-sm flex flex-col items-center justify-between py-2.5 sm:py-3 cursor-pointer transition-colors ${
           isDragging ? activeBorder : railChrome
         }`}
         role="slider"
-        aria-label="Thumb reading rail — drag down to advance, up to backtrack"
+        aria-label={unit === 'line'
+          ? 'Thumb reading rail — tap for next line, drag to scrub lines'
+          : unit === 'phrase'
+            ? 'Thumb reading rail — tap for next phrase, drag to scrub phrases'
+            : 'Thumb reading rail — tap for next word, drag to scrub words'}
         aria-valuemin={pageStart}
         aria-valuemax={Math.max(pageStart, pageEnd - 1)}
         aria-valuenow={currentIndex}
       >
-        <ChevronUp
-          size={14}
-          className={`transition-opacity ${overscrollPrev > 0 ? 'opacity-100 scale-110' : 'opacity-35'}`}
-        />
-
         {/* Track groove + page position bead */}
-        <div className="relative flex-1 w-1 my-2 rounded-full bg-current/15 overflow-visible">
+        <div className="relative flex-1 w-1 my-1 rounded-full bg-current/15 overflow-visible">
           {overscrollPrev > 0 && (
             <div
               className={`absolute top-0 left-0 right-0 rounded-full ${accentBg}`}
@@ -214,7 +351,7 @@ export function TraceThumbRail({
             />
           )}
           <div
-            className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform ${accentBg} ${
+            className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-100 ${accentBg} ${
               isDragging ? 'w-3.5 h-3.5 scale-110' : 'w-2.5 h-2.5 opacity-80'
             }`}
             style={{ top: `${Math.round(pageFraction * 100)}%` }}
@@ -222,20 +359,20 @@ export function TraceThumbRail({
         </div>
 
         <ChevronDown
-          size={14}
-          className={`transition-opacity ${overscrollNext > 0 ? 'opacity-100 scale-110' : 'opacity-35'}`}
+          size={18}
+          className={`transition-opacity ${overscrollNext > 0 ? 'opacity-100 scale-110' : 'opacity-65'}`}
         />
       </div>
 
-      {/* Quiet live feedback badge while gliding */}
-      {isDragging && (overscrollNext > 0.1 || overscrollPrev > 0.1 || liveWpm !== null) && (
+      {/* Quiet live feedback badge — persists across quick finger repositions */}
+      {showStatusBadge && (
         <div
           data-testid="trace-rail-status"
           className={`pointer-events-none absolute top-1/2 -translate-y-1/2 ${badgeSide} px-2.5 py-1 rounded-full border text-[11px] font-mono whitespace-nowrap shadow-sm ${badgeChrome}`}
         >
-          {overscrollNext > 0.1
+          {isDragging && overscrollNext > 0.1
             ? 'Next page ↓'
-            : overscrollPrev > 0.1
+            : isDragging && overscrollPrev > 0.1
               ? 'Prev page ↑'
               : `${liveWpm} wpm`}
         </div>

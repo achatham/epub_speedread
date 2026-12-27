@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { ChevronLeft, ChevronRight, FoldHorizontal, Pause, Play, RotateCcw, UnfoldHorizontal } from 'lucide-react';
 
 import { ReaderMenu } from './ReaderMenu';
@@ -14,10 +14,14 @@ import type { NavigationType } from '../utils/navigation';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useReaderStore } from '../stores/useReaderStore';
 import {
+  buildPhraseChunks,
+  findVisualLineIndex,
   findWordIndexAtPoint,
   getRsvpContextWindow,
   getSentenceBounds,
+  measureVisualLines,
   type SentenceBounds,
+  type VisualLine,
 } from '../utils/reading-modes';
 
 interface PaginatedReaderViewProps {
@@ -72,11 +76,11 @@ export function PaginatedReaderView({
     words, currentIndex, realEndIndex, furthestIndex, 
     setCurrentIndex, sections, bookTitle, 
     isPlaying, isHoldPaused, setIsHoldPaused, isChapterBreak,
-    pickedIndex, setPickedIndex
+    pickedIndex, setPickedIndex, setPageLines
   } = useReaderStore();
   const {
     theme, fontFamily, paginatedFontSize: fontSize, paginatedMargin: margin,
-    readingMode, traceRailSide, rsvpSettings,
+    readingMode, pacerUnit, traceRailSide, rsvpSettings,
     setPaginatedFontSize: onFontSizeChange, setPaginatedMargin: onMarginChange,
     setTraceRailSide,
   } = useSettingsStore();
@@ -85,6 +89,8 @@ export function PaginatedReaderView({
   const isTraceMode = readingMode === 'trace';
   const isRsvpPlaying = isPlaying && !isSpotlightMode;
   const isSpotlightPlaying = isPlaying && isSpotlightMode;
+  const isLineMode = pacerUnit === 'line' && (isSpotlightMode || isTraceMode);
+  const isPhraseMode = pacerUnit === 'phrase' && (isSpotlightMode || isTraceMode);
 
   const pressStartTimeRef = useRef<number | null>(null);
   const pressStartXRef = useRef<number | null>(null);
@@ -103,6 +109,7 @@ export function PaginatedReaderView({
   const innerRef = useRef<HTMLDivElement>(null);
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
+  const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const jumpNoticeTimerRef = useRef<number | null>(null);
 
@@ -176,8 +183,10 @@ export function PaginatedReaderView({
   const fontFamilyStr = FONT_FAMILY_CSS[fontFamily];
   const lineHeight = Math.round(fontSize * 1.5);
 
-  const effectivePaddingLeft = isTraceMode && traceRailSide === 'left' ? Math.max(margin, 64) : margin;
-  const effectivePaddingRight = isTraceMode && traceRailSide === 'right' ? Math.max(margin, 64) : margin;
+  const isCompactScreen = (areaDims?.w ?? (typeof window !== 'undefined' ? window.innerWidth : 800)) < 640;
+  const traceRailClearance = isCompactScreen ? 52 : 68;
+  const effectivePaddingLeft = isTraceMode && traceRailSide === 'left' ? Math.max(margin, traceRailClearance) : margin;
+  const effectivePaddingRight = isTraceMode && traceRailSide === 'right' ? Math.max(margin, traceRailClearance) : margin;
 
   const {
     renderStart,
@@ -203,6 +212,27 @@ export function PaginatedReaderView({
     setCurrentIndex,
   });
 
+  // Measure real visual line wraps on the settled page for Line-at-a-time
+  // highlighting and stepping in Spotlight and Trace modes.
+  useLayoutEffect(() => {
+    if (isRsvpPlaying || isMeasuring || (!isSpotlightMode && !isTraceMode)) {
+      if (!isSpotlightMode && !isTraceMode) {
+        setVisualLines([]);
+        setPageLines([]);
+      }
+      return;
+    }
+    const inner = innerRef.current;
+    if (!inner) return;
+    const measured = measureVisualLines(inner);
+    setVisualLines(measured);
+    setPageLines(measured.map(l => ({ start: l.start, end: l.end })));
+  }, [
+    isRsvpPlaying, isMeasuring, isSpotlightMode, isTraceMode,
+    renderStart, renderEnd, areaDims, fontSize, fontFamilyStr,
+    effectivePaddingLeft, effectivePaddingRight, words, setPageLines,
+  ]);
+
   // Find chapter info early so effects can use it
   let activeChapterIdx = -1;
   for (let i = 0; i < sections.length; i++) {
@@ -225,10 +255,75 @@ export function PaginatedReaderView({
 
   const pageWords = words.slice(renderStart, renderEnd);
 
-  const activeSentenceBounds = useMemo<SentenceBounds | undefined>(() => {
+  const phraseChunks = useMemo(() => {
+    if (!isPhraseMode || visualLines.length === 0) return [];
+    return buildPhraseChunks(words, visualLines);
+  }, [isPhraseMode, visualLines, words]);
+
+  const activeLine = useMemo<VisualLine | null>(() => {
+    if (!isLineMode || (!isSpotlightPlaying && !isTraceMode) || visualLines.length === 0) return null;
+    const idx = findVisualLineIndex(visualLines, currentIndex);
+    return idx >= 0 ? visualLines[idx] : null;
+  }, [isLineMode, isSpotlightPlaying, isTraceMode, visualLines, currentIndex]);
+
+  const activePhrase = useMemo<SentenceBounds | null>(() => {
+    if (!isPhraseMode || (!isSpotlightPlaying && !isTraceMode) || phraseChunks.length === 0) return null;
+    const idx = findVisualLineIndex(phraseChunks, currentIndex);
+    return idx >= 0 ? phraseChunks[idx] : null;
+  }, [isPhraseMode, isSpotlightPlaying, isTraceMode, phraseChunks, currentIndex]);
+
+  const activeSpotlightBounds = useMemo<SentenceBounds | undefined>(() => {
     if (!isSpotlightPlaying && !isTraceMode) return undefined;
+    if (activeLine) return { start: activeLine.start, end: activeLine.end };
     return getSentenceBounds(words, currentIndex);
-  }, [isSpotlightPlaying, isTraceMode, words, currentIndex]);
+  }, [isSpotlightPlaying, isTraceMode, activeLine, words, currentIndex]);
+
+  const traceStepUnits = useMemo(
+    () => (isLineMode ? visualLines : isPhraseMode ? phraseChunks : []),
+    [isLineMode, isPhraseMode, visualLines, phraseChunks],
+  );
+
+  const canGoNextPage = !(pageEndIndex !== null && pageEndIndex >= words.length);
+  const pageWordEnd = pageEndIndex ?? renderEnd;
+
+  const stepTraceForward = useCallback(() => {
+    if ((pacerUnit === 'line' || pacerUnit === 'phrase') && traceStepUnits.length > 0) {
+      const idx = findVisualLineIndex(traceStepUnits, currentIndex);
+      if (idx >= 0 && idx < traceStepUnits.length - 1) {
+        setCurrentIndex(traceStepUnits[idx + 1].start);
+        setPickedIndex(null);
+      } else if (canGoNextPage) {
+        navigateNextPage();
+      }
+      return;
+    }
+    const lastOnPage = Math.max(renderStart, pageWordEnd - 1);
+    if (currentIndex < lastOnPage) {
+      setCurrentIndex(Math.min(lastOnPage, currentIndex + 1));
+      setPickedIndex(null);
+    } else if (canGoNextPage) {
+      navigateNextPage();
+    }
+  }, [pacerUnit, traceStepUnits, currentIndex, renderStart, pageWordEnd, canGoNextPage, setCurrentIndex, setPickedIndex, navigateNextPage]);
+
+  const stepTraceBackward = useCallback(() => {
+    if ((pacerUnit === 'line' || pacerUnit === 'phrase') && traceStepUnits.length > 0) {
+      const idx = findVisualLineIndex(traceStepUnits, currentIndex);
+      if (idx > 0) {
+        setCurrentIndex(traceStepUnits[idx - 1].start);
+        setPickedIndex(null);
+      } else if (canGoPrev) {
+        navigatePrevPage();
+      }
+      return;
+    }
+    if (currentIndex > renderStart) {
+      setCurrentIndex(Math.max(renderStart, currentIndex - 1));
+      setPickedIndex(null);
+    } else if (canGoPrev) {
+      navigatePrevPage();
+    }
+  }, [pacerUnit, traceStepUnits, currentIndex, renderStart, canGoPrev, setCurrentIndex, setPickedIndex, navigatePrevPage]);
 
   const rsvpPeekContext = useMemo(() => {
     if (!isRsvpPlaying || (!isHoldPaused && !isTargetPaused) || isChapterBreak || words[currentIndex]?.isImage) {
@@ -265,6 +360,17 @@ export function PaginatedReaderView({
         }
         return;
       }
+      if (isTraceMode) {
+        if (e.key === ' ' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          stepTraceForward();
+          return;
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          stepTraceBackward();
+          return;
+        }
+      }
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
         e.preventDefault();
         navigateNextPage();
@@ -275,7 +381,7 @@ export function PaginatedReaderView({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNextPage, navigatePrevPage, isPlaying, handleSetIsPlaying, togglePauseTarget, navigate, showJumpNotice]);
+  }, [navigateNextPage, navigatePrevPage, isPlaying, isTraceMode, handleSetIsPlaying, togglePauseTarget, navigate, showJumpNotice, stepTraceForward, stepTraceBackward]);
 
   // Theme-derived classes
   const mainBg = theme === 'bedtime' ? 'bg-black' : 'bg-white dark:bg-zinc-900';
@@ -394,9 +500,22 @@ export function PaginatedReaderView({
    */
   const traceWordAt = (x: number, y: number, pointerType: string) => {
     const spans = innerRef.current?.querySelectorAll('[data-word-idx]') ?? [];
-    const targetY = pointerType === 'touch' ? y - Math.round(lineHeight * 0.95) : y;
+    const touchOffset = isLineMode
+      ? 0
+      : isPhraseMode
+        ? Math.round(lineHeight * 0.65)
+        : Math.round(lineHeight * 0.95);
+    const targetY = pointerType === 'touch' ? y - touchOffset : y;
     const picked = findWordIndexAtPoint(spans, x, targetY, lineHeight * 1.6, 2.2);
     if (picked < 0) return;
+    if ((isLineMode || isPhraseMode) && traceStepUnits.length > 0) {
+      const unitIdx = findVisualLineIndex(traceStepUnits, picked);
+      if (unitIdx >= 0) {
+        setCurrentIndex(traceStepUnits[unitIdx].start);
+        setPickedIndex(null);
+        return;
+      }
+    }
     setCurrentIndex(picked);
     setPickedIndex(null);
   };
@@ -573,25 +692,26 @@ export function PaginatedReaderView({
               <span className="text-sm font-medium">Library</span>
             </button>
 
-            <span className={`text-xs uppercase tracking-widest font-semibold opacity-40 truncate max-w-[180px]`}>
+            <span className={`text-xs uppercase tracking-widest font-semibold opacity-40 truncate max-w-[180px] ${(isSpotlightMode || isTraceMode) ? 'hidden sm:inline' : ''}`}>
               {bookTitle}
             </span>
             {chapterLabel && (
               <>
-                <span className="opacity-20 text-xs">·</span>
-                <span className={`text-xs truncate max-w-[140px] ${mutedText}`}>{chapterLabel}</span>
+                <span className={`opacity-20 text-xs ${(isSpotlightMode || isTraceMode) ? 'hidden sm:inline' : ''}`}>·</span>
+                <span className={`text-xs truncate max-w-[140px] ${mutedText} ${(isSpotlightMode || isTraceMode) ? 'hidden sm:inline' : ''}`}>{chapterLabel}</span>
               </>
             )}
             {(isSpotlightMode || isTraceMode) && (
               <span
                 data-testid="active-mode-badge"
-                className={`text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
+                className={`text-[10px] uppercase tracking-wider font-semibold px-1.5 sm:px-2 py-0.5 rounded-full border shrink-0 ${
                   theme === 'bedtime'
                     ? 'border-amber-900/60 text-amber-600 bg-amber-950/30'
                     : 'border-red-500/30 text-red-600 dark:text-red-400 bg-red-500/10'
                 }`}
               >
                 {isSpotlightMode ? 'Spotlight' : 'Trace'}
+                <span className="hidden sm:inline"> · {pacerUnit === 'line' ? 'Line' : pacerUnit === 'phrase' ? 'Phrase' : 'Word'}</span>
               </span>
             )}
           </div>
@@ -750,12 +870,36 @@ export function PaginatedReaderView({
               faces: faceFamilies(fontFamily),
               highlightIndex: currentIndex,
               isHighlightPicked: pickedIndex === currentIndex,
-              spotlightBounds: activeSentenceBounds,
+              spotlightBounds: activeSpotlightBounds,
               spotlightStyle: isSpotlightPlaying ? 'spotlight' : isTraceMode ? 'trace' : undefined,
+              isLineHighlight: activeLine !== null,
+              activePhraseBounds: activePhrase ?? undefined,
               maxImageHeight: areaDims ? Math.max(120, areaDims.h - 160) : undefined,
               onImageLoad: invalidateLayout,
             }, renderStart)}
           </div>
+        )}
+
+        {/* Gliding full-line highlight band for Spotlight / Trace Line mode.
+            Rendered after innerRef so `querySelector('div')` still finds the page body. */}
+        {!isRsvpPlaying && activeLine && (
+          <div
+            data-testid="active-line-band"
+            data-line-start={activeLine.start}
+            data-line-end={activeLine.end}
+            aria-hidden="true"
+            className={`pointer-events-none absolute rounded-md border-l-2 transition-[top,height] duration-150 ease-out ${
+              theme === 'bedtime'
+                ? 'bg-amber-900/20 border-amber-600/70'
+                : 'bg-red-500/10 dark:bg-red-500/15 border-red-600/70 dark:border-red-500/70'
+            }`}
+            style={{
+              top: `${Math.max(0, activeLine.top - 3)}px`,
+              height: `${Math.max(20, activeLine.bottom - activeLine.top + 6)}px`,
+              left: `${Math.max(8, effectivePaddingLeft - 10)}px`,
+              right: `${Math.max(8, effectivePaddingRight - 10)}px`,
+            }}
+          />
         )}
 
         {/* Spotlight chapter interlude card */}
@@ -803,21 +947,25 @@ export function PaginatedReaderView({
           </div>
         )}
 
-        {/* Large-tablet ergonomic thumb rail for Trace mode */}
+        {/* Ergonomic side thumb rail for Trace mode (phones & tablets) */}
         {!isPlaying && isTraceMode && (
           <TraceThumbRail
             theme={theme}
             side={traceRailSide}
+            unit={pacerUnit}
             onToggleSide={() => setTraceRailSide(traceRailSide === 'right' ? 'left' : 'right')}
             currentIndex={currentIndex}
             pageStart={renderStart}
-            pageEnd={pageEndIndex ?? renderEnd}
+            pageEnd={pageWordEnd}
+            stepUnits={traceStepUnits}
             canGoPrev={canGoPrev}
-            canGoNext={!(pageEndIndex !== null && pageEndIndex >= words.length)}
+            canGoNext={canGoNextPage}
             onIndexChange={(idx) => {
               setCurrentIndex(idx);
               setPickedIndex(null);
             }}
+            onStepForward={stepTraceForward}
+            onStepBackward={stepTraceBackward}
             onNextPage={navigateNextPage}
             onPrevPage={navigatePrevPage}
           />
@@ -1073,9 +1221,13 @@ interface RenderContext {
   highlightIndex?: number;
   /** The highlighted word was long-pressed, so make the mark unmissable. */
   isHighlightPicked?: boolean;
-  /** Active sentence range kept at full contrast in Spotlight / Trace modes. */
+  /** Active line or sentence range kept at full contrast in Spotlight / Trace modes. */
   spotlightBounds?: SentenceBounds;
   spotlightStyle?: 'spotlight' | 'trace';
+  /** True when the active line band is highlighting the entire line instead of a single word pill. */
+  isLineHighlight?: boolean;
+  /** Inclusive 2–3 word phrase range highlighted together in Phrase mode. */
+  activePhraseBounds?: SentenceBounds;
   /** Max height in px so an image + caption never overflows a page. */
   maxImageHeight?: number;
   onImageLoad?: () => void;
@@ -1087,14 +1239,14 @@ function renderParagraph(
   key: number,
   ctx: RenderContext
 ) {
-  const { theme, faces, highlightIndex, spotlightBounds, spotlightStyle } = ctx;
+  const { theme, faces, highlightIndex, spotlightBounds, spotlightStyle, isLineHighlight, activePhraseBounds } = ctx;
   const isPacerView = spotlightStyle !== undefined;
   const highlightClass = isPacerView
-    ? PACER_WORD_CLASS[theme]
+    ? (isLineHighlight ? '' : PACER_WORD_CLASS[theme])
     : ctx.isHighlightPicked
       ? `${HIGHLIGHT_CLASS} ${PICKED_CLASS[theme]}`
       : HIGHLIGHT_CLASS;
-  const dimClass = spotlightStyle === 'spotlight' ? 'opacity-35' : spotlightStyle === 'trace' ? 'opacity-50' : '';
+  const dimClass = spotlightStyle === 'spotlight' ? 'opacity-35' : spotlightStyle === 'trace' ? 'opacity-45' : '';
   const isDivider = para.length === 1 && para[0].word.isDivider;
 
   if (isDivider) {
@@ -1180,12 +1332,18 @@ function renderParagraph(
         </span>
       )}
       {para.map(({ word, globalIdx }, wIdx) => {
-        const inActiveSentence = spotlightBounds
+        const inActiveRange = spotlightBounds
           ? globalIdx >= spotlightBounds.start && globalIdx <= spotlightBounds.end
           : true;
+        const inActivePhrase = activePhraseBounds !== undefined
+          && globalIdx >= activePhraseBounds.start
+          && globalIdx <= activePhraseBounds.end;
+        const isHighlightedWord = activePhraseBounds
+          ? inActivePhrase
+          : globalIdx === highlightIndex;
         const wordClass = [
-          globalIdx === highlightIndex ? highlightClass : '',
-          !inActiveSentence && dimClass ? dimClass : '',
+          isHighlightedWord ? highlightClass : '',
+          !inActiveRange && dimClass ? dimClass : '',
           isPacerView ? 'transition-opacity duration-150' : '',
           word.isItalic ? 'italic' : '',
           word.isBold && !style.isHeading ? 'font-bold' : '',
@@ -1198,6 +1356,8 @@ function renderParagraph(
             key={globalIdx}
             data-word-idx={globalIdx}
             data-active-word={globalIdx === highlightIndex ? 'true' : undefined}
+            data-active-phrase={inActivePhrase ? 'true' : undefined}
+            data-active-line={isLineHighlight && inActiveRange ? 'true' : undefined}
             className={wordClass}
             style={word.face ? { fontFamily: faces[word.face] } : undefined}
           >

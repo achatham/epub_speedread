@@ -1,9 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import type { WordData } from './text-processing';
 import {
+  buildPhraseChunks,
+  computeLineRailTarget,
   computeRailTarget,
+  findVisualLineIndex,
   getRsvpContextWindow,
   getSentenceBounds,
+  recordTracePaceSample,
 } from './reading-modes';
 
 function makeWords(sentences: string[][]): WordData[] {
@@ -94,5 +98,83 @@ describe('computeRailTarget', () => {
     const turnPrev = computeRailTarget(2, -60, 6, 0, 50, 48);
     expect(turnPrev.targetIndex).toBe(0);
     expect(turnPrev.shouldTurnPrev).toBe(true);
+  });
+});
+
+describe('findVisualLineIndex and computeLineRailTarget', () => {
+  const lines = [
+    { start: 0, end: 7 },
+    { start: 8, end: 15 },
+    { start: 16, end: 23 },
+    { start: 24, end: 30 },
+  ];
+
+  it('finds the containing visual line and clamps out-of-range indices', () => {
+    expect(findVisualLineIndex([], 5)).toBe(-1);
+    expect(findVisualLineIndex(lines, 0)).toBe(0);
+    expect(findVisualLineIndex(lines, 12)).toBe(1);
+    expect(findVisualLineIndex(lines, 30)).toBe(3);
+    expect(findVisualLineIndex(lines, 99)).toBe(3);
+  });
+
+  it('maps vertical drag into line steps and overscroll page turns', () => {
+    const downTwo = computeLineRailTarget(0, 64, 32, lines, 48);
+    expect(downTwo.lineIndex).toBe(2);
+    expect(downTwo.targetWordIndex).toBe(16);
+    expect(downTwo.shouldTurnNext).toBe(false);
+
+    // 1 line left (32px) + 48px overscroll = 80px
+    const turnNext = computeLineRailTarget(2, 80, 32, lines, 48);
+    expect(turnNext.lineIndex).toBe(3);
+    expect(turnNext.targetWordIndex).toBe(24);
+    expect(turnNext.shouldTurnNext).toBe(true);
+
+    const turnPrev = computeLineRailTarget(0, -50, 32, lines, 48);
+    expect(turnPrev.lineIndex).toBe(0);
+    expect(turnPrev.shouldTurnPrev).toBe(true);
+  });
+});
+
+describe('buildPhraseChunks', () => {
+  it('balances 4-word runs as 2+2 and respects sentence and line boundaries', () => {
+    const words = makeWords([
+      ['One two three four.', 'Five six seven eight nine.'],
+    ]);
+    // Line 1 covers all 4 words of sentence 1 plus first 2 words of sentence 2
+    const lines = [
+      { start: 0, end: 5 },
+      { start: 6, end: 8 },
+    ];
+    expect(buildPhraseChunks(words, lines)).toEqual([
+      { start: 0, end: 1 },
+      { start: 2, end: 3 },
+      { start: 4, end: 5 },
+      { start: 6, end: 8 },
+    ]);
+  });
+});
+
+describe('recordTracePaceSample', () => {
+  it('continues rolling WPM across quick finger reposition gaps and resets on long pauses or backtrack', () => {
+    let state = recordTracePaceSample([], 1000, 1);
+    expect(state.wpm).toBeNull();
+
+    // Advance 6 words over 1000ms => 360 WPM
+    state = recordTracePaceSample(state.samples, 2000, 6);
+    expect(state.wpm).toBe(360);
+
+    // Quick finger reposition gap (1200ms <= 5000ms) followed by 6 more words
+    state = recordTracePaceSample(state.samples, 3200, 6);
+    expect(state.wpm).toBe(330);
+
+    // Long idle pause (> 5000ms) resets cleanly instead of crashing WPM
+    state = recordTracePaceSample(state.samples, 10000, 3);
+    expect(state.wpm).toBeNull();
+    expect(state.samples).toHaveLength(1);
+
+    // Backtracking clears the rolling WPM
+    state = recordTracePaceSample(state.samples, 10500, -2);
+    expect(state.wpm).toBeNull();
+    expect(state.samples).toHaveLength(0);
   });
 });

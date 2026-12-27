@@ -418,3 +418,45 @@ describe('getRangeThreshold', () => {
         expect(getRangeThreshold('whenever', now)).toBe(0);
     });
 });
+
+describe('reading mode stats separation', () => {
+    const now = Date.now();
+    const makeSession = (id: string, type: ReadingSession['type'], wordsRead: number, durationSeconds: number): ReadingSession => ({
+        id,
+        bookId: 'book-modes',
+        bookTitle: 'Modes Book',
+        startTime: now - 60_000,
+        endTime: now,
+        startWordIndex: 0,
+        endWordIndex: wordsRead,
+        wordsRead,
+        durationSeconds,
+        type,
+    });
+
+    it('aggregates spotlight and trace into distinct daily buckets separate from rsvp and paginated', () => {
+        const sessions = [
+            makeSession('s-rsvp', 'rsvp', 300, 60),
+            makeSession('s-spot', 'spotlight', 600, 120),
+            makeSession('s-trace', 'trace', 450, 90),
+            makeSession('s-page', 'paginated', 150, 30),
+        ];
+
+        const aggregated = buildAggregatedSessions(sessions);
+        expect(aggregated.map(s => s.type).sort()).toEqual(['paginated', 'rsvp', 'spotlight', 'trace']);
+
+        const history = getHistoryRangeData('week', sessions, 'pages');
+        const today = history[history.length - 1];
+        expect(today.rsvp).toBeCloseTo(1);
+        expect(today.spotlight).toBeCloseTo(2);
+        expect(today.trace).toBeCloseTo(1.5);
+        expect(today.paginated).toBeCloseTo(0.5);
+
+        const minutesHistory = getHistoryRangeData('week', sessions, 'time');
+        const todayMin = minutesHistory[minutesHistory.length - 1];
+        expect(todayMin.rsvp).toBeCloseTo(1);
+        expect(todayMin.spotlight).toBeCloseTo(2);
+        expect(todayMin.trace).toBeCloseTo(1.5);
+        expect(todayMin.paginated).toBeCloseTo(0.5);
+    });
+});

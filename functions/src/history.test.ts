@@ -47,9 +47,11 @@ describe('normalizeSession', () => {
     expect(normalizeSession({ bookId: 'book-1', startTime: Number.NaN })).toBeNull();
   });
 
-  it('maps the legacy "reading" type onto rsvp', () => {
+  it('maps the legacy "reading" type onto rsvp and preserves spotlight and trace', () => {
     expect(normalizeSession({ bookId: 'b', startTime: 0, type: 'reading' })?.type).toBe('rsvp');
     expect(normalizeSession({ bookId: 'b', startTime: 0, type: 'paginated' })?.type).toBe('paginated');
+    expect(normalizeSession({ bookId: 'b', startTime: 0, type: 'spotlight' })?.type).toBe('spotlight');
+    expect(normalizeSession({ bookId: 'b', startTime: 0, type: 'trace' })?.type).toBe('trace');
     expect(normalizeSession({ bookId: 'b', startTime: 0 })?.type).toBe('unknown');
   });
 

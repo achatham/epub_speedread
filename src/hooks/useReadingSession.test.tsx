@@ -186,3 +186,119 @@ describe('useReadingSession Paginated Session Timing', () => {
         expect(second.durationSeconds).toBe(120);
     });
 });
+
+describe('useReadingSession Trace Active-Only Timing & Mode Separation', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.useFakeTimers();
+
+        useReaderStore.setState({
+            isPlaying: false,
+            isHoldPaused: false,
+            isChapterBreak: false,
+            currentIndex: 0,
+            words: Array(1000).fill({ text: 'word' }),
+            bookTitle: 'Test Book',
+            isReadingAloud: false,
+            currentBookId: 'test-book-id',
+        });
+
+        useLibraryStore.setState({
+            library: [{ id: 'test-book-id', meta: { title: 'Test Book' }, progress: { cumulativeWordsRead: 0, cumulativeExpectedWords: 0, cumulativeDurationSeconds: 0 } } as any],
+        });
+
+        useSettingsStore.setState({
+            wpm: 300,
+            readingMode: 'trace',
+            rsvpSettings: {} as any,
+        });
+    });
+
+    afterEach(() => {
+        useSettingsStore.setState({ readingMode: 'rsvp' });
+        vi.useRealTimers();
+    });
+
+    it('counts only active movement intervals in Trace mode and ignores idle pauses', () => {
+        const start = Date.now();
+        const { unmount } = renderHook(() => useReadingSession(mockStorageProvider as any));
+
+        // 2 minutes of idle time before touching anything must NOT count.
+        act(() => {
+            vi.setSystemTime(start + 120_000);
+            useReaderStore.setState({ currentIndex: 10 });
+        });
+        // Active line steps 3 seconds apart (+3s, +3s = 6s active).
+        act(() => {
+            vi.setSystemTime(start + 123_000);
+            useReaderStore.setState({ currentIndex: 20 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 126_000);
+            useReaderStore.setState({ currentIndex: 30 });
+        });
+        // 3 minutes idle in the middle (> 15s gap) must NOT count.
+        act(() => {
+            vi.setSystemTime(start + 306_000);
+            useReaderStore.setState({ currentIndex: 40 });
+        });
+        // One more active step 4 seconds later (+4s => total 10s active).
+        act(() => {
+            vi.setSystemTime(start + 310_000);
+            useReaderStore.setState({ currentIndex: 50 });
+        });
+        // Another 2 minutes idle before closing must NOT count.
+        act(() => {
+            vi.setSystemTime(start + 430_000);
+        });
+        unmount();
+
+        const traceSessions = mockStorageProvider.logReadingSession.mock.calls
+            .map(c => c[0])
+            .filter(s => s.type === 'trace');
+        expect(traceSessions).toHaveLength(1);
+        expect(traceSessions[0].wordsRead).toBe(50);
+        expect(traceSessions[0].durationSeconds).toBe(10);
+    });
+
+    it('logs nothing in Trace mode when user sits idle without interacting', () => {
+        const start = Date.now();
+        const { unmount } = renderHook(() => useReadingSession(mockStorageProvider as any));
+
+        act(() => {
+            vi.setSystemTime(start + 180_000);
+        });
+        unmount();
+
+        expect(mockStorageProvider.logReadingSession).not.toHaveBeenCalled();
+    });
+
+    it('logs Spotlight playback under type "spotlight" separately from RSVP', () => {
+        const start = Date.now();
+        useSettingsStore.setState({ readingMode: 'spotlight' });
+        const { unmount } = renderHook(() => useReadingSession(mockStorageProvider as any));
+
+        act(() => {
+            useReaderStore.setState({ isPlaying: true, currentIndex: 0 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 3_000);
+            useReaderStore.setState({ currentIndex: 12 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 6_000);
+            useReaderStore.setState({ currentIndex: 24 });
+        });
+        act(() => {
+            useReaderStore.setState({ isPlaying: false });
+        });
+        unmount();
+
+        const spotlightSessions = mockStorageProvider.logReadingSession.mock.calls
+            .map(c => c[0])
+            .filter(s => s.type === 'spotlight');
+        expect(spotlightSessions).toHaveLength(1);
+        expect(spotlightSessions[0].wordsRead).toBe(25);
+        expect(spotlightSessions[0].durationSeconds).toBe(6);
+    });
+});

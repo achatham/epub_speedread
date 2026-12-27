@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { calculateNavigationTarget, type NavigationType } from '../utils/navigation';
 import { getResumeIndex } from '../utils/playback';
 import { calculateRsvpInterval } from '../utils/text-processing';
+import { buildPhraseChunks, findVisualLineIndex } from '../utils/reading-modes';
 import { AudioBookPlayer } from '../utils/AudioBookPlayer';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -13,10 +14,11 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
         isHoldPaused, setIsHoldPaused, 
         isChapterBreak, setIsChapterBreak,
         isReadingAloud, setIsReadingAloud,
-        pickedIndex, setPickedIndex
+        pickedIndex, setPickedIndex,
+        pageLines
     } = useReaderStore();
     
-    const { wpm, rsvpSettings, autoLandscape, readingMode } = useSettingsStore();
+    const { wpm, rsvpSettings, autoLandscape, readingMode, pacerUnit } = useSettingsStore();
 
     const [playbackStartTime, setPlaybackStartTime] = useState<number | null>(null);
 
@@ -119,10 +121,6 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                 interval = rsvpSettings.chapterBreakDelay;
                 callback = () => setIsChapterBreak(false);
             } else {
-                const currentItem = words[currentIndex];
-                const currentWord = currentItem?.text || '';
-                const isParagraphEnd = currentIndex < words.length - 1
-                    && words[currentIndex + 1]?.isParagraphStart === true;
                 let effectiveWpm = wpm * rsvpSettings.vanityWpmRatio;
 
                 if (playbackStartTime && rsvpSettings.wpmRampDuration > 0) {
@@ -133,23 +131,62 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                     }
                 }
 
-                if (currentItem?.isImage) {
-                    const captionWords = currentItem.imageCaption
-                        ? currentItem.imageCaption.split(/\s+/).filter(Boolean).length
-                        : 0;
-                    const captionTime = captionWords > 0 ? (captionWords * 60000) / Math.max(60, effectiveWpm) : 0;
-                    interval = Math.max(2000, rsvpSettings.chapterBreakDelay) + captionTime;
-                } else {
-                    interval = calculateRsvpInterval(currentWord, effectiveWpm, rsvpSettings, isParagraphEnd);
-                }
+                const wordIntervalAt = (idx: number) => {
+                    const item = words[idx];
+                    if (item?.isImage) {
+                        const captionWords = item.imageCaption
+                            ? item.imageCaption.split(/\s+/).filter(Boolean).length
+                            : 0;
+                        const captionTime = captionWords > 0 ? (captionWords * 60000) / Math.max(60, effectiveWpm) : 0;
+                        return Math.max(2000, rsvpSettings.chapterBreakDelay) + captionTime;
+                    }
+                    const isParagraphEnd = idx < words.length - 1
+                        && words[idx + 1]?.isParagraphStart === true;
+                    return calculateRsvpInterval(item?.text || '', effectiveWpm, rsvpSettings, isParagraphEnd);
+                };
 
-                if (sections.some(s => s.startIndex === currentIndex + 1)) {
-                    callback = () => {
-                        setCurrentIndex((prev: number) => prev + 1);
-                        setIsChapterBreak(true);
-                    };
+                const stepUnits = readingMode === 'spotlight' && pageLines.length > 0
+                    ? (pacerUnit === 'line'
+                        ? pageLines
+                        : pacerUnit === 'phrase'
+                            ? buildPhraseChunks(words, pageLines)
+                            : [])
+                    : [];
+                const activeUnitIdx = stepUnits.length > 0 ? findVisualLineIndex(stepUnits, currentIndex) : -1;
+                const activeUnit = activeUnitIdx >= 0 ? stepUnits[activeUnitIdx] : null;
+                const canStepByUnit = activeUnit !== null
+                    && currentIndex >= activeUnit.start
+                    && currentIndex <= activeUnit.end;
+
+                if (canStepByUnit && activeUnit) {
+                    // Hold the active line or 2–3 word phrase for the summed reading time
+                    // of its remaining words so the reader's eyes sweep naturally across it.
+                    let unitTotal = 0;
+                    for (let i = currentIndex; i <= activeUnit.end; i++) {
+                        unitTotal += wordIntervalAt(i);
+                    }
+                    interval = unitTotal;
+                    const nextIdx = activeUnit.end + 1;
+                    if (nextIdx >= words.length) {
+                        callback = () => setIsPlaying(false);
+                    } else if (sections.some(s => s.startIndex === nextIdx)) {
+                        callback = () => {
+                            setCurrentIndex(nextIdx);
+                            setIsChapterBreak(true);
+                        };
+                    } else {
+                        callback = () => setCurrentIndex(nextIdx);
+                    }
                 } else {
-                    callback = nextWord;
+                    interval = wordIntervalAt(currentIndex);
+                    if (sections.some(s => s.startIndex === currentIndex + 1)) {
+                        callback = () => {
+                            setCurrentIndex((prev: number) => prev + 1);
+                            setIsChapterBreak(true);
+                        };
+                    } else {
+                        callback = nextWord;
+                    }
                 }
             }
 
@@ -158,7 +195,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
         return () => {
             if (timerRef.current) clearTimeout(timerRef.current);
         };
-    }, [isPlaying, isHoldPaused, wpm, words, currentIndex, nextWord, sections, isChapterBreak, rsvpSettings, playbackStartTime, setCurrentIndex, setIsChapterBreak]);
+    }, [isPlaying, isHoldPaused, wpm, words, currentIndex, nextWord, sections, isChapterBreak, rsvpSettings, playbackStartTime, readingMode, pacerUnit, pageLines, setCurrentIndex, setIsChapterBreak, setIsPlaying]);
 
     return {
         handleSetIsPlaying,

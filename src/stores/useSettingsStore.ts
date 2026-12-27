@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { DEFAULT_RSVP_SETTINGS, DEFAULT_PAGINATED_FONT_SIZE, DEFAULT_PAGINATED_MARGIN } from '../constants';
-import type { RsvpSettings, ReadingMode, ProgressUnit } from '../utils/storage';
+import type { RsvpSettings, ReadingMode, PacerUnit, ProgressUnit } from '../utils/storage';
 import { getGeminiApiKey, setGeminiApiKey as saveGeminiApiKey } from '../utils/gemini';
 import { normalizeRsvpSettings } from '../utils/rsvp-settings';
 
@@ -19,6 +19,7 @@ interface SettingsState {
   paginatedFontSize: number;
   paginatedMargin: number;
   readingMode: ReadingMode;
+  pacerUnit: PacerUnit;
   traceRailSide: 'right' | 'left';
   progressUnit: ProgressUnit;
   lastBookId: string | null | undefined;
@@ -37,6 +38,7 @@ interface SettingsState {
   setPaginatedFontSize: (size: number) => void;
   setPaginatedMargin: (margin: number) => void;
   setReadingMode: (mode: ReadingMode) => void;
+  setPacerUnit: (unit: PacerUnit) => void;
   setTraceRailSide: (side: 'right' | 'left') => void;
   setProgressUnit: (unit: ProgressUnit) => void;
   setLastBookId: (id: string | null) => void;
@@ -65,6 +67,7 @@ export const useSettingsStore = create<SettingsState>()(
       paginatedFontSize: DEFAULT_PAGINATED_FONT_SIZE,
       paginatedMargin: DEFAULT_PAGINATED_MARGIN,
       readingMode: 'rsvp',
+      pacerUnit: 'line',
       traceRailSide: 'right',
       // Pages by default: "I read 30 pages" is how people describe a
       // sitting, and it is the number that means the same thing whatever
@@ -90,6 +93,7 @@ export const useSettingsStore = create<SettingsState>()(
       setPaginatedFontSize: (size) => set({ paginatedFontSize: size }),
       setPaginatedMargin: (margin) => set({ paginatedMargin: margin }),
       setReadingMode: (mode) => set({ readingMode: mode }),
+      setPacerUnit: (unit) => set({ pacerUnit: unit }),
       setTraceRailSide: (side) => set({ traceRailSide: side }),
       setProgressUnit: (unit) => set({ progressUnit: unit }),
       setLastBookId: (id) => set({ lastBookId: id }),

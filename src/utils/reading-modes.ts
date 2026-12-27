@@ -158,3 +158,250 @@ export function findWordIndexAtPoint(
   }
   return picked;
 }
+
+export interface VisualLine {
+  /** Inclusive first word index on this rendered line. */
+  start: number;
+  /** Inclusive last word index on this rendered line. */
+  end: number;
+  /** Coordinates relative to the measured page container. */
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/**
+ * Groups rendered `[data-word-idx]` spans inside `container` into visual lines
+ * using their live client rects so line-at-a-time highlighting and stepping
+ * match exact line wraps on any screen size, font, or margin.
+ */
+export function measureVisualLines(container: HTMLElement): VisualLine[] {
+  const spans = container.querySelectorAll('[data-word-idx]');
+  if (spans.length === 0) return [];
+
+  const containerRect = container.getBoundingClientRect();
+  const lines: VisualLine[] = [];
+  let current: (VisualLine & { refTop: number; parent: Element | null }) | null = null;
+
+  for (const span of spans) {
+    const idx = Number(span.getAttribute('data-word-idx'));
+    if (!Number.isFinite(idx)) continue;
+
+    const rects = span.getClientRects();
+    // A wrapped inline word leaves its leading space on the previous line; the
+    // last fragment rect represents the actual glyphs of this word.
+    const rect = rects.length > 0 ? rects[rects.length - 1] : span.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+
+    const top = rect.top - containerRect.top;
+    const bottom = rect.bottom - containerRect.top;
+    const left = rect.left - containerRect.left;
+    const right = rect.right - containerRect.left;
+    const isFigure = span.tagName === 'FIGURE';
+    const parent = isFigure ? span : span.parentElement;
+
+    const sameLine =
+      current !== null &&
+      !isFigure &&
+      current.parent === parent &&
+      Math.abs(top - current.refTop) <= Math.max(4, rect.height * 0.45);
+
+    if (sameLine && current) {
+      current.end = Math.max(current.end, idx);
+      current.top = Math.min(current.top, top);
+      current.bottom = Math.max(current.bottom, bottom);
+      current.left = Math.min(current.left, left);
+      current.right = Math.max(current.right, right);
+    } else {
+      if (current) {
+        lines.push({
+          start: current.start,
+          end: current.end,
+          top: current.top,
+          bottom: current.bottom,
+          left: current.left,
+          right: current.right,
+        });
+      }
+      current = { start: idx, end: idx, top, bottom, left, right, refTop: top, parent };
+    }
+  }
+
+  if (current) {
+    lines.push({
+      start: current.start,
+      end: current.end,
+      top: current.top,
+      bottom: current.bottom,
+      left: current.left,
+      right: current.right,
+    });
+  }
+
+  return lines;
+}
+
+/**
+ * Finds the index in `lines` containing `wordIndex`, or the nearest line if
+ * `wordIndex` falls between measured bounds. Returns -1 if `lines` is empty.
+ */
+export function findVisualLineIndex(
+  lines: readonly { start: number; end: number }[],
+  wordIndex: number
+): number {
+  if (lines.length === 0) return -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (wordIndex >= lines[i].start && wordIndex <= lines[i].end) return i;
+  }
+  if (wordIndex < lines[0].start) return 0;
+  return lines.length - 1;
+}
+
+export interface LineRailDragResult {
+  lineIndex: number;
+  targetWordIndex: number;
+  overscrollNext: number;
+  overscrollPrev: number;
+  shouldTurnNext: boolean;
+  shouldTurnPrev: boolean;
+}
+
+/**
+ * Maps a clutchable vertical drag on the thumb rail into a visual line index
+ * (e.g. 32px per line), giving calm, jitter-free line scrubbing on glass.
+ */
+export function computeLineRailTarget(
+  startLineIdx: number,
+  deltaY: number,
+  pxPerLine: number,
+  lines: readonly { start: number; end: number }[],
+  overscrollPx: number = 48
+): LineRailDragResult {
+  const lastLineIdx = Math.max(0, lines.length - 1);
+  const clampedStart = Math.max(0, Math.min(lastLineIdx, startLineIdx));
+  const lineDelta = Math.round(deltaY / pxPerLine);
+  const lineIndex = Math.max(0, Math.min(lastLineIdx, clampedStart + lineDelta));
+
+  const pxToBottom = (lastLineIdx - clampedStart) * pxPerLine;
+  const pxPastBottom = deltaY - pxToBottom;
+  const overscrollNext = pxPastBottom > 0 ? Math.min(1, pxPastBottom / overscrollPx) : 0;
+
+  const pxToTop = clampedStart * pxPerLine;
+  const pxPastTop = -deltaY - pxToTop;
+  const overscrollPrev = pxPastTop > 0 ? Math.min(1, pxPastTop / overscrollPx) : 0;
+
+  return {
+    lineIndex,
+    targetWordIndex: lines[lineIndex]?.start ?? 0,
+    overscrollNext,
+    overscrollPrev,
+    shouldTurnNext: pxPastBottom >= overscrollPx,
+    shouldTurnPrev: pxPastTop >= overscrollPx,
+  };
+}
+
+/**
+ * Splits each visual line into natural 2–3 word phrase chunks while respecting
+ * sentence, paragraph, and image/divider boundaries. Balances 4-word runs as
+ * 2+2 instead of 3+1 to avoid awkward single-word orphans.
+ */
+export function buildPhraseChunks(
+  words: readonly WordData[],
+  lines: readonly { start: number; end: number }[],
+  targetSize: number = 3
+): { start: number; end: number }[] {
+  if (words.length === 0 || lines.length === 0) return [];
+  const step = Math.max(2, Math.round(targetSize));
+  const chunks: { start: number; end: number }[] = [];
+
+  for (const line of lines) {
+    let i = Math.max(0, line.start);
+    const lineEnd = Math.min(words.length - 1, line.end);
+
+    while (i <= lineEnd) {
+      const w = words[i];
+      if (w?.isImage || w?.isDivider) {
+        chunks.push({ start: i, end: i });
+        i += 1;
+        continue;
+      }
+
+      let runEnd = i;
+      while (runEnd < lineEnd) {
+        const next = words[runEnd + 1];
+        if (!next || next.isImage || next.isDivider || next.isSentenceStart || next.isParagraphStart) {
+          break;
+        }
+        runEnd += 1;
+      }
+
+      let cursor = i;
+      while (cursor <= runEnd) {
+        const remaining = runEnd - cursor + 1;
+        const size = remaining <= step
+          ? remaining
+          : remaining === step + 1
+            ? Math.ceil(remaining / 2)
+            : step;
+        chunks.push({ start: cursor, end: cursor + size - 1 });
+        cursor += size;
+      }
+
+      i = runEnd + 1;
+    }
+  }
+
+  return chunks;
+}
+
+export interface TracePaceSample {
+  t: number;
+  words: number;
+}
+
+/**
+ * Updates a rolling window of forward Trace steps so live WPM continues
+ * smoothly when the reader briefly lifts and repositions their finger on the
+ * rail or page (gaps <= maxGapMs), while resetting cleanly after real pauses.
+ */
+export function recordTracePaceSample(
+  samples: readonly TracePaceSample[],
+  now: number,
+  dWords: number,
+  maxGapMs: number = 5000,
+  windowMs: number = 8000
+): { samples: TracePaceSample[]; wpm: number | null } {
+  if (dWords <= 0) {
+    return { samples: [], wpm: null };
+  }
+
+  const prev = samples[samples.length - 1];
+  if (!prev || now - prev.t > maxGapMs) {
+    // First step after idle: anchor the start of the active stretch.
+    return { samples: [{ t: now, words: 0 }], wpm: null };
+  }
+
+  const next = [...samples, { t: now, words: dWords }];
+  // Prune samples older than windowMs while preserving an anchor timestamp at index 0.
+  let startIdx = 0;
+  while (startIdx < next.length - 2 && now - next[startIdx + 1].t > windowMs) {
+    startIdx += 1;
+  }
+  const trimmed = startIdx > 0 ? next.slice(startIdx) : next;
+
+  const spanMs = now - trimmed[0].t;
+  let totalWords = 0;
+  for (let i = 1; i < trimmed.length; i++) {
+    totalWords += trimmed[i].words;
+  }
+
+  if (spanMs < 500 || totalWords < 2) {
+    return { samples: trimmed, wpm: null };
+  }
+
+  const rawWpm = (totalWords / spanMs) * 60000;
+  const clamped = Math.min(1200, Math.max(40, rawWpm));
+  return { samples: trimmed, wpm: Math.round(clamped / 10) * 10 };
+}
+

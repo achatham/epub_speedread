@@ -28,6 +28,9 @@ export interface RsvpSettings {
 
 export type ReadingMode = 'rsvp' | 'spotlight' | 'trace' | 'paginated';
 
+/** Whether Spotlight / Trace highlight and step a single word, a 2–3 word phrase, or a whole line. */
+export type PacerUnit = 'word' | 'phrase' | 'line';
+
 /** Whether reading progress is reported as pages covered or minutes spent. */
 export type ProgressUnit = 'pages' | 'time';
 
@@ -41,6 +44,7 @@ export interface UserSettings {
   rsvp?: RsvpSettings;
   onboardingCompleted?: boolean;
   readingMode?: ReadingMode;
+  pacerUnit?: PacerUnit;
   progressUnit?: ProgressUnit;
   lastBookId?: string | null;
   lastUpdated: number;
@@ -90,6 +94,8 @@ export interface IllustrationRecord {
   wordIndex: number;
 }
 
+export type SessionType = 'reading' | 'listening' | 'rsvp' | 'paginated' | 'spotlight' | 'trace';
+
 export interface ReadingSession {
   id: string;
   bookId: string;
@@ -100,7 +106,7 @@ export interface ReadingSession {
   endWordIndex: number;
   wordsRead: number;
   durationSeconds: number;
-  type: 'reading' | 'listening' | 'rsvp' | 'paginated';
+  type: SessionType;
 }
 
 export interface AudioChunk {

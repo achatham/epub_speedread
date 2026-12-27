@@ -6,7 +6,7 @@ export function useSettingsSync(storageProvider: FirestoreStorage | null, onboar
     const {
         ttsSpeed, autoLandscape, theme, fontFamily,
         syncApiKey, geminiApiKey, rsvpSettings,
-        readingMode, lastBookId, progressUnit
+        readingMode, pacerUnit, lastBookId, progressUnit
     } = useSettingsStore();
 
     // Apply theme class to document
@@ -36,10 +36,11 @@ export function useSettingsSync(storageProvider: FirestoreStorage | null, onboar
                 rsvp: rsvpSettings,
                 onboardingCompleted,
                 readingMode,
+                pacerUnit,
                 progressUnit,
                 lastBookId
             });
         }, 1000);
         return () => clearTimeout(timer);
-    }, [ttsSpeed, autoLandscape, theme, fontFamily, syncApiKey, geminiApiKey, rsvpSettings, storageProvider, onboardingCompleted, readingMode, lastBookId, progressUnit]);
+    }, [ttsSpeed, autoLandscape, theme, fontFamily, syncApiKey, geminiApiKey, rsvpSettings, storageProvider, onboardingCompleted, readingMode, pacerUnit, lastBookId, progressUnit]);
 }

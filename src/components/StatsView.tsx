@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { X, Clock, BookOpen, BarChart2, TrendingUp, Volume2, Library, Zap } from 'lucide-react';
+import { X, Clock, BookOpen, BarChart2, TrendingUp, Volume2, Library, Zap, Sun, Hand } from 'lucide-react';
 import type { ReadingSession, BookRecord } from '../utils/storage';
 import { getSessionKey, calculateFinishedBooks, getRangeThreshold, RANGE_LABELS, wordsToPages, getSessionWordsRead } from '../utils/stats';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -111,41 +111,62 @@ export function StatsView({
   // Use either book sessions or history sessions based on tab
   const displaySessions = activeTab === 'book' ? bookSessions : historySessions;
 
-  // Split totals by type
+  // Split totals by reading modality
   const rsvpSessions = displaySessions.filter(s => (s.type || 'reading') === 'reading' || s.type === 'rsvp');
+  const spotlightSessions = displaySessions.filter(s => s.type === 'spotlight');
+  const traceSessions = displaySessions.filter(s => s.type === 'trace');
   const paginatedSessions = displaySessions.filter(s => s.type === 'paginated');
   const listenSessions = displaySessions.filter(s => s.type === 'listening');
 
-  const totalRsvpSeconds = rsvpSessions.reduce((acc, s) => acc + s.durationSeconds, 0);
-  const totalPaginatedSeconds = paginatedSessions.reduce((acc, s) => acc + s.durationSeconds, 0);
-  const totalListenSeconds = listenSessions.reduce((acc, s) => acc + s.durationSeconds, 0);
+  const sumSeconds = (list: ReadingSession[]) => list.reduce((acc, s) => acc + s.durationSeconds, 0);
+  const sumWords = (list: ReadingSession[]) => list.reduce((acc, s) => acc + getSessionWordsRead(s), 0);
 
-  const totalRsvpMinutes = Math.round(totalRsvpSeconds / 60);
-  const totalPaginatedMinutes = Math.round(totalPaginatedSeconds / 60);
+  const totalRsvpSeconds = sumSeconds(rsvpSessions);
+  const totalSpotlightSeconds = sumSeconds(spotlightSessions);
+  const totalTraceSeconds = sumSeconds(traceSessions);
+  const totalPaginatedSeconds = sumSeconds(paginatedSessions);
+  const totalListenSeconds = sumSeconds(listenSessions);
+
+  const totalWordsRsvp = sumWords(rsvpSessions);
+  const totalWordsSpotlight = sumWords(spotlightSessions);
+  const totalWordsTrace = sumWords(traceSessions);
+  const totalWordsPaginated = sumWords(paginatedSessions);
+  const totalWordsHeard = sumWords(listenSessions);
+
+  const totalReadSeconds = totalRsvpSeconds + totalSpotlightSeconds + totalTraceSeconds + totalPaginatedSeconds;
+  const totalReadWords = totalWordsRsvp + totalWordsSpotlight + totalWordsTrace + totalWordsPaginated;
+
+  const totalReadMinutes = Math.round(totalReadSeconds / 60);
   const totalListenMinutes = Math.round(totalListenSeconds / 60);
+  const totalMinutes = totalReadMinutes + totalListenMinutes;
 
-  const totalWordsRsvp = rsvpSessions.reduce((acc, s) => acc + (s.wordsRead || Math.max(0, s.endWordIndex - s.startWordIndex)), 0);
-  const totalWordsPaginated = paginatedSessions.reduce((acc, s) => acc + (s.wordsRead || Math.max(0, s.endWordIndex - s.startWordIndex)), 0);
-  const totalWordsHeard = listenSessions.reduce((acc, s) => acc + (s.wordsRead || Math.max(0, s.endWordIndex - s.startWordIndex)), 0);
-
-  const totalPagesRsvp = wordsToPages(totalWordsRsvp);
-  const totalPagesPaginated = wordsToPages(totalWordsPaginated);
+  const totalPagesRead = wordsToPages(totalReadWords);
   const totalPagesHeard = wordsToPages(totalWordsHeard);
+  const totalPages = totalPagesRead + totalPagesHeard;
 
-  const totalMinutes = totalRsvpMinutes + totalPaginatedMinutes + totalListenMinutes;
-  const totalPages = totalPagesRsvp + totalPagesPaginated + totalPagesHeard;
+  const modeBreakdown = [
+    { id: 'rsvp', label: 'RSVP', icon: <Zap size={13} className="text-red-500 shrink-0" />, words: totalWordsRsvp, seconds: totalRsvpSeconds },
+    { id: 'spotlight', label: 'Spotlight', icon: <Sun size={13} className="text-amber-500 shrink-0" />, words: totalWordsSpotlight, seconds: totalSpotlightSeconds },
+    { id: 'trace', label: 'Trace', icon: <Hand size={13} className="text-emerald-500 shrink-0" />, words: totalWordsTrace, seconds: totalTraceSeconds },
+    { id: 'paginated', label: 'Paginated', icon: <BookOpen size={13} className="text-blue-500 shrink-0" />, words: totalWordsPaginated, seconds: totalPaginatedSeconds },
+    { id: 'listening', label: 'Listen', icon: <Volume2 size={13} className="text-purple-500 shrink-0" />, words: totalWordsHeard, seconds: totalListenSeconds },
+  ].filter(m => m.words > 0 || m.seconds > 0);
+
+  // Only show the extra By Mode breakdown row once Spotlight or Trace activity
+  // exists (keeps the classic RSVP/Paginated/Listen layout crisp and familiar).
+  const showModeBreakdown = totalWordsSpotlight > 0 || totalWordsTrace > 0 || totalSpotlightSeconds > 0 || totalTraceSeconds > 0;
 
   // The fourth card always carries the unit you did not pick, so switching to
   // pages never loses the time total outright.
   const summaryCards = progressUnit === 'pages'
     ? [
-        { icon: <BookOpen size={20} className="mb-2 opacity-50 text-blue-500" />, value: totalPagesRsvp + totalPagesPaginated, label: 'Read Pages' },
+        { icon: <BookOpen size={20} className="mb-2 opacity-50 text-blue-500" />, value: totalPagesRead, label: 'Read Pages' },
         { icon: <Volume2 size={20} className="mb-2 opacity-50 text-purple-500" />, value: totalPagesHeard, label: 'Listen Pages' },
         { icon: <TrendingUp size={20} className="mb-2 opacity-50" />, value: totalPages, label: 'Total Pages' },
         { icon: <Clock size={20} className="mb-2 opacity-50" />, value: totalMinutes, label: 'Total Mins' },
       ]
     : [
-        { icon: <BookOpen size={20} className="mb-2 opacity-50 text-blue-500" />, value: totalRsvpMinutes + totalPaginatedMinutes, label: 'Read Mins' },
+        { icon: <BookOpen size={20} className="mb-2 opacity-50 text-blue-500" />, value: totalReadMinutes, label: 'Read Mins' },
         { icon: <Volume2 size={20} className="mb-2 opacity-50 text-purple-500" />, value: totalListenMinutes, label: 'Listen Mins' },
         { icon: <Clock size={20} className="mb-2 opacity-50" />, value: totalMinutes, label: 'Total Mins' },
         { icon: <TrendingUp size={20} className="mb-2 opacity-50" />, value: totalPages, label: 'Total Pages' },
@@ -263,6 +284,37 @@ export function StatsView({
                 </div>
               ))}
             </div>
+            {showModeBreakdown && modeBreakdown.length > 0 && (
+              <div data-testid="stats-mode-breakdown" className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                {modeBreakdown.map((m) => {
+                  const mins = Math.round(m.seconds / 60);
+                  const pages = wordsToPages(m.words);
+                  const effectiveWpm = m.seconds >= 5 ? Math.round((m.words / m.seconds) * 60) : null;
+                  return (
+                    <div
+                      key={m.id}
+                      data-testid={`stats-mode-${m.id}`}
+                      className={`px-3 py-2.5 rounded-xl ${cardBgClass} flex flex-col gap-1`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold">
+                          {m.icon}
+                          {m.label}
+                        </span>
+                        {effectiveWpm !== null && (
+                          <span className="text-[10px] font-mono opacity-60">{effectiveWpm} wpm</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] opacity-65 font-mono">
+                        {progressUnit === 'pages'
+                          ? `${pages} pg · ${mins}m`
+                          : `${mins}m · ${pages} pg`}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Progress Chart / History Chart / Books Chart */}
@@ -340,6 +392,10 @@ export function StatsView({
                                 <Volume2 size={14} className="text-purple-500 shrink-0" />
                             ) : session.type === 'paginated' ? (
                                 <BookOpen size={14} className="text-blue-500 shrink-0" />
+                            ) : session.type === 'spotlight' ? (
+                                <Sun size={14} className="text-amber-500 shrink-0" />
+                            ) : session.type === 'trace' ? (
+                                <Hand size={14} className="text-emerald-500 shrink-0" />
                             ) : (
                                 <Zap size={14} className="text-red-500 shrink-0" />
                             )}

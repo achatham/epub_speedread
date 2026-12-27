@@ -21,6 +21,8 @@ interface ReaderState {
   isChapterBreak: boolean;
   isReadingAloud: boolean;
   isSynthesizing: boolean;
+  /** Visual line word-index ranges measured on the currently rendered page. */
+  pageLines: { start: number; end: number }[];
 
   setCurrentBookId: (id: string | null) => void;
   setBookTitle: (title: string) => void;
@@ -36,6 +38,7 @@ interface ReaderState {
   setIsChapterBreak: (isBreak: boolean) => void;
   setIsReadingAloud: (reading: boolean) => void;
   setIsSynthesizing: (synth: boolean) => void;
+  setPageLines: (lines: { start: number; end: number }[]) => void;
 
   resetReader: () => void;
 }
@@ -55,6 +58,7 @@ export const useReaderStore = create<ReaderState>((set) => ({
   isChapterBreak: false,
   isReadingAloud: false,
   isSynthesizing: false,
+  pageLines: [],
 
   setCurrentBookId: (id) => set({ currentBookId: id }),
   setBookTitle: (title) => set({ bookTitle: title }),
@@ -72,6 +76,7 @@ export const useReaderStore = create<ReaderState>((set) => ({
   setIsChapterBreak: (isBreak) => set({ isChapterBreak: isBreak }),
   setIsReadingAloud: (reading) => set({ isReadingAloud: reading }),
   setIsSynthesizing: (synth) => set({ isSynthesizing: synth }),
+  setPageLines: (lines) => set({ pageLines: lines }),
 
   resetReader: () => set((state) => {
     for (const w of state.words) {
@@ -93,6 +98,7 @@ export const useReaderStore = create<ReaderState>((set) => ({
       isChapterBreak: false,
       isReadingAloud: false,
       isSynthesizing: false,
+      pageLines: [],
     };
   }),
 }));
