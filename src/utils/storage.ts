@@ -96,10 +96,10 @@ export interface IllustrationRecord {
 
 export interface RecordingRecord {
   id: string;
-  url: string;
-  storagePath: string;
-  mimeType: string;
-  sizeBytes: number;
+  url?: string;
+  storagePath?: string;
+  mimeType?: string;
+  sizeBytes?: number;
   durationMs?: number;
   note?: string;
   createdAt: number;
@@ -833,13 +833,49 @@ export class FirestoreStorage {
     return record;
   }
 
+  async uploadTelemetry(
+    telemetry: {
+      durationMs?: number;
+      summary: RecordingRecord['telemetrySummary'];
+      [key: string]: unknown;
+    },
+    options: { note?: string } = {}
+  ): Promise<RecordingRecord> {
+    if (!firebaseStorage) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const id = crypto.randomUUID();
+    const createdAt = Date.now();
+    const telemetryStoragePath = `users/${this.userId}/recordings/${id}-telemetry.json`;
+    const telemetryRef = ref(firebaseStorage, telemetryStoragePath);
+    const telemetryBlob = new Blob([JSON.stringify(telemetry, null, 2)], { type: 'application/json' });
+
+    await uploadBytes(telemetryRef, telemetryBlob, { contentType: 'application/json' });
+    const telemetryUrl = await getDownloadURL(telemetryRef);
+
+    const record: RecordingRecord = {
+      id,
+      sizeBytes: telemetryBlob.size,
+      createdAt,
+      telemetryUrl,
+      telemetryStoragePath,
+      ...(telemetry.durationMs !== undefined ? { durationMs: telemetry.durationMs } : {}),
+      ...(options.note?.trim() ? { note: options.note.trim() } : {}),
+      ...(telemetry.summary ? { telemetrySummary: telemetry.summary } : {}),
+    };
+
+    await setDoc(doc(this.recordingsCollection, id), record);
+    return record;
+  }
+
   async getRecordings(): Promise<RecordingRecord[]> {
     const q = query(this.recordingsCollection, orderBy('createdAt', 'desc'));
     const snapshot = await getDocs(q);
     return snapshot.docs.map(d => d.data() as RecordingRecord);
   }
 
-  async deleteRecording(id: string, storagePath: string, telemetryStoragePath?: string): Promise<void> {
+  async deleteRecording(id: string, storagePath?: string, telemetryStoragePath?: string): Promise<void> {
     await deleteDoc(doc(this.recordingsCollection, id));
     if (firebaseStorage && storagePath) {
       try {

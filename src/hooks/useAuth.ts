@@ -62,6 +62,15 @@ const MOCK_STORAGE = {
         note: options.note,
         createdAt: Date.now(),
     }),
+    uploadTelemetry: async (telemetry: { durationMs?: number; summary?: unknown }, options: { note?: string } = {}) => ({
+        id: 'mock-telemetry-' + Date.now(),
+        telemetryUrl: 'https://example.com/mock-telemetry.json',
+        telemetryStoragePath: 'users/mock-user/recordings/mock-telemetry.json',
+        sizeBytes: 128,
+        durationMs: telemetry.durationMs,
+        note: options.note,
+        createdAt: Date.now(),
+    }),
     deleteRecording: async () => { },
     deleteBook: async (id: string) => {
         mockBooksList = mockBooksList.filter(b => b.id !== id);

@@ -29,9 +29,9 @@ interface VideoRecorderModalProps {
 }
 
 interface PendingRecording {
-  blob: Blob;
-  previewUrl: string;
-  mimeType: string;
+  blob?: Blob;
+  previewUrl?: string;
+  mimeType?: string;
   durationMs?: number;
   telemetry?: RecordingTelemetry | null;
 }
@@ -62,11 +62,29 @@ function pickSupportedMimeType(): string {
   return candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
 }
 
+function getTelemetrySettingsSnapshot(): Record<string, unknown> {
+  const settings = useSettingsStore.getState();
+  const reader = useReaderStore.getState();
+  return {
+    readingMode: settings.readingMode,
+    pacerUnit: settings.pacerUnit,
+    wpm: settings.wpm,
+    theme: settings.theme,
+    fontFamily: settings.fontFamily,
+    paginatedFontSize: settings.paginatedFontSize,
+    rsvpSettings: settings.rsvpSettings,
+    bookId: reader.currentBookId,
+    bookTitle: reader.bookTitle,
+    totalWords: reader.words.length,
+    startIndex: reader.currentIndex,
+  };
+}
+
 export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, storageProvider }) => {
   const isOpen = useUIStore((s) => s.isRecordingsOpen);
   const setIsOpen = useUIStore((s) => s.setIsRecordingsOpen);
 
-  const [isRecording, setIsRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<'none' | 'video' | 'telemetry'>('none');
   const [elapsedMs, setElapsedMs] = useState(0);
   const [pending, setPending] = useState<PendingRecording | null>(null);
   const [note, setNote] = useState('');
@@ -83,6 +101,8 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   const timerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingRecording | null>(null);
+
+  const isRecording = recordingMode !== 'none';
 
   useEffect(() => {
     pendingRef.current = pending;
@@ -125,21 +145,51 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   }, [isOpen, storageProvider, user, loadRecordings]);
 
   const stopRecording = useCallback(() => {
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-  }, []);
 
-  const startRecording = async () => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+      return;
+    }
+
+    // Telemetry-only stop
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    const telemetry = stopTelemetryCollection();
+    const durationMs = Date.now() - startedAtRef.current;
+    if (pendingRef.current?.previewUrl) {
+      URL.revokeObjectURL(pendingRef.current.previewUrl);
+    }
+    if (telemetry) {
+      setPending({ durationMs, telemetry });
+    }
+    setRecordingMode('none');
+    setIsOpen(true);
+  }, [setIsOpen]);
+
+  const startTelemetryOnly = () => {
+    setError(null);
+    startTelemetryCollection(getTelemetrySettingsSnapshot());
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    setRecordingMode('telemetry');
+    setIsOpen(false);
+    timerRef.current = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }, 250);
+  };
+
+  const startScreenRecording = async () => {
     setError(null);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -153,22 +203,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
-      const settings = useSettingsStore.getState();
-      const reader = useReaderStore.getState();
-      startTelemetryCollection({
-        readingMode: settings.readingMode,
-        pacerUnit: settings.pacerUnit,
-        wpm: settings.wpm,
-        theme: settings.theme,
-        fontFamily: settings.fontFamily,
-        paginatedFontSize: settings.paginatedFontSize,
-        rsvpSettings: settings.rsvpSettings,
-        bookId: reader.currentBookId,
-        bookTitle: reader.bookTitle,
-        totalWords: reader.words.length,
-        startIndex: reader.currentIndex,
-      });
-
+      startTelemetryCollection(getTelemetrySettingsSnapshot());
       startedAtRef.current = Date.now();
       setElapsedMs(0);
 
@@ -199,8 +234,10 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
             durationMs,
             telemetry,
           });
+        } else if (telemetry) {
+          setPending({ durationMs, telemetry });
         }
-        setIsRecording(false);
+        setRecordingMode('none');
         setIsOpen(true);
       };
 
@@ -212,7 +249,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
       }
 
       recorder.start(250);
-      setIsRecording(true);
+      setRecordingMode('video');
       setIsOpen(false);
       timerRef.current = window.setInterval(() => {
         setElapsedMs(Date.now() - startedAtRef.current);
@@ -223,7 +260,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
       if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
         setError(`Could not start screen recording: ${err?.message || 'Unknown error'}`);
       }
-      setIsRecording(false);
+      setRecordingMode('none');
     }
   };
 
@@ -253,7 +290,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   };
 
   const handleDownloadPendingVideo = () => {
-    if (!pending) return;
+    if (!pending?.previewUrl || !pending.mimeType) return;
     const a = document.createElement('a');
     a.href = pending.previewUrl;
     const ext = pending.mimeType.includes('mp4') ? 'mp4' : 'webm';
@@ -277,12 +314,19 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
     setIsUploading(true);
     setError(null);
     try {
-      const record = await storageProvider.uploadRecording(pending.blob, {
-        mimeType: pending.mimeType,
-        durationMs: pending.durationMs,
-        note,
-        ...(pending.telemetry ? { telemetry: { ...pending.telemetry } } : {}),
-      });
+      let record: RecordingRecord;
+      if (pending.blob) {
+        record = await storageProvider.uploadRecording(pending.blob, {
+          mimeType: pending.mimeType,
+          durationMs: pending.durationMs,
+          note,
+          ...(pending.telemetry ? { telemetry: { ...pending.telemetry } } : {}),
+        });
+      } else if (pending.telemetry) {
+        record = await storageProvider.uploadTelemetry({ ...pending.telemetry }, { note });
+      } else {
+        return;
+      }
       setRecordings((prev) => [record, ...prev]);
       handleDiscard();
     } catch (e) {
@@ -322,6 +366,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
       className="fixed top-4 right-4 z-[9999] flex items-center gap-2.5 bg-zinc-900/90 text-white px-3.5 py-2 rounded-full shadow-lg border border-red-500/40 backdrop-blur-sm text-xs font-medium"
     >
       <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
+      <span className="text-[11px] opacity-80">{recordingMode === 'video' ? 'REC' : 'LOG'}</span>
       <span className="font-mono tabular-nums">{formatDuration(elapsedMs)}</span>
       <button
         onClick={stopRecording}
@@ -345,7 +390,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
           <div className="flex justify-between items-center">
             <h2 className="text-lg font-semibold flex items-center gap-2">
               <Video size={18} />
-              Record &amp; Upload Video
+              Record &amp; Upload Debug Capture
             </h2>
             <button onClick={() => setIsOpen(false)} className="opacity-50 hover:opacity-100">
               <X size={22} />
@@ -353,9 +398,10 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
           </div>
 
           <p className="text-xs opacity-70 leading-relaxed">
-            Record your screen while reading (captures timing drift, dropped frames, long tasks,
-            layout shifts, and console logs alongside the video) or upload an existing video file
-            from your device.
+            Use <strong>Record Telemetry</strong> on any device (including Android/iOS) to capture
+            playback tick drift, dropped frames, long tasks, layout shifts, and console logs with
+            no extra permissions or stutter overhead. On desktop you can also record video directly;
+            on mobile you can upload a video from your device&apos;s screen recorder.
           </p>
 
           {error && (
@@ -366,20 +412,30 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
 
           {/* Actions */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              onClick={startTelemetryOnly}
+              disabled={isRecording || isUploading}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 transition-colors"
+            >
+              <Activity size={16} />
+              Record Telemetry
+            </button>
             {supportsScreenRecording && (
               <button
-                onClick={startRecording}
+                onClick={startScreenRecording}
                 disabled={isRecording || isUploading}
                 className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors"
               >
                 <Video size={16} />
-                Record Screen
+                Record Screen + Telemetry
               </button>
             )}
             <button
               onClick={() => fileInputRef.current?.click()}
               disabled={isUploading}
-              className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors"
+              className={`flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors ${
+                supportsScreenRecording ? 'sm:col-span-2' : ''
+              }`}
             >
               <Upload size={16} />
               Upload Video File
@@ -393,19 +449,30 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
             />
           </div>
 
+          {!supportsScreenRecording && (
+            <p className="text-[11px] opacity-60 leading-snug">
+              In-browser screen recording isn&apos;t supported by this browser (common on Android/iOS).
+              Use <strong>Record Telemetry</strong> inside the app, or record with your device&apos;s
+              screen recorder and tap <strong>Upload Video File</strong>.
+            </p>
+          )}
+
           {/* Pending recording preview */}
           {pending && (
             <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50 space-y-3">
-              <video
-                src={pending.previewUrl}
-                controls
-                playsInline
-                className="w-full max-h-60 rounded-lg bg-black"
-              />
+              {pending.previewUrl && (
+                <video
+                  src={pending.previewUrl}
+                  controls
+                  playsInline
+                  className="w-full max-h-60 rounded-lg bg-black"
+                />
+              )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] opacity-70 font-mono">
-                <span>{formatBytes(pending.blob.size)}</span>
+                {pending.blob && <span>{formatBytes(pending.blob.size)}</span>}
                 {pending.durationMs !== undefined && <span>{formatDuration(pending.durationMs)}</span>}
-                <span>{pending.mimeType.split(';')[0]}</span>
+                {pending.mimeType && <span>{pending.mimeType.split(';')[0]}</span>}
+                {!pending.blob && <span>telemetry-only</span>}
               </div>
 
               {pending.telemetry && (
@@ -449,16 +516,24 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                     className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
                   >
                     {isUploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-                    {isUploading ? 'Uploading...' : pending.telemetry ? 'Upload Video + Telemetry' : 'Upload Video'}
+                    {isUploading
+                      ? 'Uploading...'
+                      : pending.blob && pending.telemetry
+                        ? 'Upload Video + Telemetry'
+                        : pending.blob
+                          ? 'Upload Video'
+                          : 'Upload Telemetry'}
                   </button>
                 )}
-                <button
-                  onClick={handleDownloadPendingVideo}
-                  className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <Download size={13} />
-                  Video
-                </button>
+                {pending.previewUrl && (
+                  <button
+                    onClick={handleDownloadPendingVideo}
+                    className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <Download size={13} />
+                    Video
+                  </button>
+                )}
                 {pending.telemetry && (
                   <button
                     onClick={handleDownloadPendingTelemetry}
@@ -484,13 +559,13 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
             <div className="space-y-2.5 pt-2 border-t border-zinc-200 dark:border-zinc-800">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider opacity-60">
-                  Uploaded Recordings
+                  Uploaded Captures
                 </h3>
                 {isLoadingList && <Loader2 size={12} className="animate-spin opacity-50" />}
               </div>
 
               {recordings.length === 0 && !isLoadingList ? (
-                <p className="text-xs opacity-50">No recordings uploaded yet.</p>
+                <p className="text-xs opacity-50">No captures uploaded yet.</p>
               ) : (
                 <div className="space-y-2">
                   {recordings.map((rec) => (
@@ -505,13 +580,14 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                           </div>
                           <div className="text-[10px] opacity-60 font-mono flex flex-wrap gap-x-2">
                             {rec.note && <span>{new Date(rec.createdAt).toLocaleString()}</span>}
-                            <span>{formatBytes(rec.sizeBytes)}</span>
+                            {rec.sizeBytes !== undefined && <span>{formatBytes(rec.sizeBytes)}</span>}
                             {rec.durationMs !== undefined && <span>{formatDuration(rec.durationMs)}</span>}
+                            {!rec.url && <span>telemetry</span>}
                           </div>
                         </div>
                         <button
                           onClick={() => handleDelete(rec)}
-                          title="Delete recording"
+                          title="Delete capture"
                           className="p-1 opacity-50 hover:opacity-100 hover:text-red-500"
                         >
                           <Trash2 size={14} />
@@ -528,22 +604,26 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                       )}
 
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        <button
-                          onClick={() => handleCopy(`v-${rec.id}`, rec.url)}
-                          className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                        >
-                          {copiedKey === `v-${rec.id}` ? <Check size={11} /> : <Copy size={11} />}
-                          {copiedKey === `v-${rec.id}` ? 'Copied' : 'Copy Video URL'}
-                        </button>
-                        <a
-                          href={rec.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                        >
-                          <ExternalLink size={11} />
-                          Open
-                        </a>
+                        {rec.url && (
+                          <>
+                            <button
+                              onClick={() => handleCopy(`v-${rec.id}`, rec.url!)}
+                              className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                            >
+                              {copiedKey === `v-${rec.id}` ? <Check size={11} /> : <Copy size={11} />}
+                              {copiedKey === `v-${rec.id}` ? 'Copied' : 'Copy Video URL'}
+                            </button>
+                            <a
+                              href={rec.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                            >
+                              <ExternalLink size={11} />
+                              Open
+                            </a>
+                          </>
+                        )}
                         {rec.telemetryUrl && (
                           <button
                             onClick={() => handleCopy(`t-${rec.id}`, rec.telemetryUrl!)}
