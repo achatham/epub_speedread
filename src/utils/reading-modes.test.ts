@@ -220,6 +220,26 @@ describe('buildWordTraceUnits and isPunctuationOnlyToken', () => {
       { start: 8, end: 9 }, // yes…
     ]);
   });
+
+  it('keeps spaced . . . dots inside the same sentence and phrase even if flagged isSentenceStart', () => {
+    const words: WordData[] = [
+      w('Wait', { isParagraphStart: true, isSentenceStart: true }),
+      w('.', { isSentenceStart: false }),
+      w('.', { isSentenceStart: true }),
+      w('.', { isSentenceStart: true }),
+      w('what', { isSentenceStart: true }),
+      w('now'),
+    ];
+    expect(getSentenceBounds(words, 2)).toEqual({ start: 0, end: 5 });
+    expect(buildWordTraceUnits(words, 0, words.length)).toEqual([
+      { start: 0, end: 3 }, // Wait . . .
+      { start: 4, end: 4 }, // what
+      { start: 5, end: 5 }, // now
+    ]);
+    expect(buildPhraseChunks(words, [{ start: 0, end: 5 }])).toEqual([
+      { start: 0, end: 5 }, // Wait . . . what now (3 real words)
+    ]);
+  });
 });
 
 describe('applyStepHysteresis', () => {

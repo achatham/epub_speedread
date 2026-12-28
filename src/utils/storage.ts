@@ -123,7 +123,7 @@ export interface ParsedBookCacheEntry {
   cachedAt: number;
 }
 
-export const PARSED_BOOK_CACHE_VERSION = 1;
+export const PARSED_BOOK_CACHE_VERSION = 2;
 
 export interface StartupTimingEntry {
   event: string;

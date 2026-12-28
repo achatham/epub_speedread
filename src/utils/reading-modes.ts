@@ -14,15 +14,19 @@ export function getSentenceBounds(words: WordData[], index: number): SentenceBou
   const clamped = Math.max(0, Math.min(words.length - 1, index));
 
   let start = clamped;
-  while (start > 0 && !words[start].isSentenceStart && !words[start].isParagraphStart) {
+  while (
+    start > 0 &&
+    !words[start].isParagraphStart &&
+    (!words[start].isSentenceStart || isPunctuationOnlyToken(words[start]) || isPunctuationOnlyToken(words[start - 1]))
+  ) {
     start--;
   }
 
   let end = clamped;
   while (
     end < words.length - 1 &&
-    !words[end + 1].isSentenceStart &&
-    !words[end + 1].isParagraphStart
+    !words[end + 1].isParagraphStart &&
+    (!words[end + 1].isSentenceStart || isPunctuationOnlyToken(words[end + 1]) || isPunctuationOnlyToken(words[end]))
   ) {
     end++;
   }
@@ -494,7 +498,10 @@ export function buildPhraseChunks(
       let runEnd = i;
       while (runEnd < lineEnd) {
         const next = words[runEnd + 1];
-        if (!next || next.isImage || next.isDivider || next.isSentenceStart || next.isParagraphStart) {
+        if (!next || next.isImage || next.isDivider || next.isParagraphStart) {
+          break;
+        }
+        if (next.isSentenceStart && !isPunctuationOnlyToken(next) && !isPunctuationOnlyToken(words[runEnd])) {
           break;
         }
         runEnd += 1;

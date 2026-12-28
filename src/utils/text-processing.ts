@@ -202,8 +202,8 @@ function normalize(text: string): string {
     .replace(/–/g, `${GLUE}–${GLUE}`)
     .replace(/(\w)-(\w)/g, `$1-${GLUE}$2`)
     .replace(/…/g, `${GLUE}...${GLUE}`)
-    // A spaced-out ellipsis ("word. . . word") keeps the space that followed it.
-    .replace(/(?:\. ?){3,}/g, (m) => `${GLUE}...${m.endsWith(' ') ? ' ' : GLUE}`);
+    // A spaced-out ellipsis ("word. . . word", including NBSP/thin spaces) keeps trailing space.
+    .replace(/\.(?:\s*\.){2,}\s*/g, (m) => `${GLUE}...${/\s$/.test(m) ? ' ' : GLUE}`);
 }
 
 /**
@@ -556,20 +556,21 @@ export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {})
 
   // Post-process for Sentence Starts
   for (let i = 0; i < words.length; i++) {
-    if (i === 0) {
+    if (i === 0 || words[i].isParagraphStart) {
       words[i].isSentenceStart = true;
       continue;
     }
 
-    // Check previous word for punctuation
+    // Never treat punctuation-only tokens (e.g. dots in ". . .", closing quotes, dashes)
+    // as the start of a new sentence.
+    if (!/[\p{L}\p{N}]/u.test(words[i].text)) {
+      continue;
+    }
+
+    // Check previous word for punctuation (ignoring ellipses and lone dots from ". . .").
     const prevWord = words[i - 1].text;
-    // Simple regex for sentence ending punctuation. 
-    // Ends with . ! ? followed by optional quotes/parens
-    // e.g. "end." "end!)"
-    if (/[.!?]['")\]]*$/.test(prevWord) && !isAbbreviation(prevWord)) {
-      words[i].isSentenceStart = true;
-    } else if (words[i].isParagraphStart) {
-      // Paragraph start is implicitly a sentence start
+    const isEllipsisOrLoneDot = /(?:\.\.\.|…)['")\]]*$/.test(prevWord) || prevWord === '.';
+    if (!isEllipsisOrLoneDot && /[.!?]['")\]]*$/.test(prevWord) && !isAbbreviation(prevWord)) {
       words[i].isSentenceStart = true;
     }
   }
@@ -601,8 +602,13 @@ export function extractWordsFromText(text: string): WordData[] {
       continue;
     }
 
+    if (!/[\p{L}\p{N}]/u.test(allWords[i].text)) {
+      continue;
+    }
+
     const prevWord = allWords[i - 1].text;
-    if (/[.!?]['")\]]*$/.test(prevWord) && !isAbbreviation(prevWord)) {
+    const isEllipsisOrLoneDot = /(?:\.\.\.|…)['")\]]*$/.test(prevWord) || prevWord === '.';
+    if (!isEllipsisOrLoneDot && /[.!?]['")\]]*$/.test(prevWord) && !isAbbreviation(prevWord)) {
       allWords[i].isSentenceStart = true;
     }
   }
