@@ -266,7 +266,7 @@ export function TraceThumbRail({
     pendingTurnRef.current = { direction, pointerY, prevPageStart: pageStart };
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    navigator.vibrate?.(12);
+    if (!continuous) navigator.vibrate?.(12);
     if (direction === 'next') onNextPage();
     else onPrevPage();
   };

@@ -337,3 +337,61 @@ test('Center Scroll phrase mode snaps cleanly to the new page without animating 
   expect(check!.pillCenterOffset).toBeLessThanOrEqual(8);
 });
 
+test('Center Scroll mode does not vibrate when crossing internal page boundaries', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 640 });
+  await loadBook(page);
+
+  await page.evaluate(() => {
+    const calls: number[] = [];
+    (window as any).__vibrateCalls = calls;
+    Object.defineProperty(navigator, 'vibrate', {
+      configurable: true,
+      writable: true,
+      value: (pattern: number | number[]) => {
+        calls.push(typeof pattern === 'number' ? pattern : pattern[0] ?? 0);
+        return true;
+      },
+    });
+  });
+
+  // Trace + Phrase + Center Scroll mode.
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="reading-mode-trace"]').click();
+  await page.locator('[data-testid="pacer-unit-phrase"]').click();
+  await page.locator('[data-testid="trace-layout-scroll"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+
+  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+
+  // Scrub downward on the thumb rail past the end of page 1 to trigger an internal page turn.
+  const rail = page.locator('[data-testid="trace-thumb-rail"]');
+  const railBox = (await rail.boundingBox())!;
+  const cx = railBox.x + railBox.width / 2;
+  const startY = railBox.y + 20;
+  await page.mouse.move(cx, startY);
+  await page.mouse.down();
+  await page.mouse.move(cx, startY + 2500, { steps: 25 });
+  await page.mouse.up();
+
+  // Confirm we actually crossed into page 2 (center-scroll-before renders preceding context).
+  await expect(page.locator('[data-testid="center-scroll-before"]')).toBeVisible();
+  const scrollVibrations = await page.evaluate(() => (window as any).__vibrateCalls as number[]);
+  expect(scrollVibrations).toEqual([]);
+
+  // Switch to paginated Page layout and verify page-turn vibration still fires there.
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="trace-layout-page"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+
+  await page.mouse.move(cx, startY);
+  await page.mouse.down();
+  await page.mouse.move(cx, startY + 2500, { steps: 25 });
+  await page.mouse.up();
+
+  const pageVibrations = await page.evaluate(() => (window as any).__vibrateCalls as number[]);
+  expect(pageVibrations).toContain(12);
+});
+
+
