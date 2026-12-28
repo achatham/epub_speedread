@@ -192,7 +192,7 @@ describe('useLibrary loading lifecycle', () => {
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'getAllBooks',
-                meta: { bookCount: 1 },
+                meta: { bookCount: 1, source: 'server' },
             })
         );
 
@@ -208,6 +208,48 @@ describe('useLibrary loading lifecycle', () => {
             expect.objectContaining({
                 event: 'backgroundSessionsMaintenance',
                 meta: { aggregates: 1 },
+            })
+        );
+    });
+
+    it('renders cached books immediately and refreshes from server in background', async () => {
+        let resolveServer!: (books: BookRecord[]) => void;
+        const serverPromise = new Promise<BookRecord[]>((resolve) => {
+            resolveServer = resolve;
+        });
+
+        const recordStartupTiming = vi.fn();
+        const provider = {
+            getCachedBooks: vi.fn().mockResolvedValue([makeBook('cached-book', 'Cached Title')]),
+            getAllBooks: vi.fn(() => serverPromise),
+            pruneImplausibleSessions: vi.fn().mockResolvedValue(0),
+            aggregateSessions: vi.fn().mockResolvedValue([]),
+            recordStartupTiming,
+        } as unknown as FirestoreStorage;
+
+        renderHook(() => useLibrary(provider, null, vi.fn(), false, null, 0));
+
+        await waitFor(() => {
+            expect(useLibraryStore.getState().isLoadingLibrary).toBe(false);
+            expect(useLibraryStore.getState().library.map((b) => b.meta.title)).toEqual(['Cached Title']);
+        });
+        expect(recordStartupTiming).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'getAllBooks',
+                meta: { bookCount: 1, source: 'cache' },
+            })
+        );
+
+        await act(async () => {
+            resolveServer([makeBook('cached-book', 'Fresh Title')]);
+        });
+        await waitFor(() => {
+            expect(useLibraryStore.getState().library.map((b) => b.meta.title)).toEqual(['Fresh Title']);
+        });
+        expect(recordStartupTiming).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'getAllBooks',
+                meta: { bookCount: 1, source: 'server' },
             })
         );
     });

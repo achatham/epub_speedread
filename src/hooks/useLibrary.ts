@@ -38,18 +38,50 @@ export function useLibrary(
                 // Only block startup on the book list — session pruning and
                 // aggregation scan every historical reading session and are
                 // only needed for the Stats modal, never for opening a book.
-                const books = await storageProvider.getAllBooks();
-                const getAllBooksMs = Math.round(performance.now() - t0);
-                console.log(`[Startup] getAllBooks: ${getAllBooksMs}ms (${books.length} books)`);
-                storageProvider.recordStartupTiming?.({
-                    event: 'getAllBooks',
-                    durationMs: getAllBooksMs,
-                    meta: { bookCount: books.length },
-                });
+                let showedCachedBooks = false;
+                if (storageProvider.getCachedBooks) {
+                    const cachedBooks = await storageProvider.getCachedBooks();
+                    if (!cancelled && cachedBooks.length > 0) {
+                        showedCachedBooks = true;
+                        const cacheMs = Math.round(performance.now() - t0);
+                        console.log(`[Startup] getAllBooks (cache): ${cacheMs}ms (${cachedBooks.length} books)`);
+                        storageProvider.recordStartupTiming?.({
+                            event: 'getAllBooks',
+                            durationMs: cacheMs,
+                            meta: { bookCount: cachedBooks.length, source: 'cache' },
+                        });
+                        setLibrary(cachedBooks);
+                        setIsLoadingLibrary(false);
+                    }
+                }
 
-                if (!cancelled) {
-                    setLibrary(books);
-                    setIsLoadingLibrary(false);
+                const fetchFreshBooks = async () => {
+                    const tFresh = performance.now();
+                    try {
+                        const books = await storageProvider.getAllBooks();
+                        const freshMs = Math.round(performance.now() - tFresh);
+                        console.log(`[Startup] getAllBooks (server): ${freshMs}ms (${books.length} books)`);
+                        storageProvider.recordStartupTiming?.({
+                            event: 'getAllBooks',
+                            durationMs: freshMs,
+                            meta: { bookCount: books.length, source: 'server' },
+                        });
+                        if (!cancelled) {
+                            setLibrary(books);
+                            setIsLoadingLibrary(false);
+                        }
+                    } catch (err) {
+                        console.error('Failed to refresh library from server', err);
+                        if (!cancelled && !showedCachedBooks) {
+                            setIsLoadingLibrary(false);
+                        }
+                    }
+                };
+
+                if (showedCachedBooks) {
+                    void fetchFreshBooks();
+                } else {
+                    await fetchFreshBooks();
                 }
 
                 // Defer heavy 7k+ session maintenance briefly so it doesn't

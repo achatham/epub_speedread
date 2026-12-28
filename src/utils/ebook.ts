@@ -55,6 +55,64 @@ export async function analyzeRealEndOfBook(
   return null;
 }
 
+const IDB_IMG_PREFIX = 'idb-img:';
+
+function restoreEmbeddedImages(
+  words: WordData[],
+  embeddedImages?: Record<string, Blob>
+): WordData[] {
+  if (!embeddedImages) return words;
+  const urlByKey = new Map<string, string>();
+  for (const [key, blob] of Object.entries(embeddedImages)) {
+    urlByKey.set(key, URL.createObjectURL(blob));
+  }
+  return words.map(w => {
+    if (w.isImage && typeof w.imageSrc === 'string' && w.imageSrc.startsWith(IDB_IMG_PREFIX)) {
+      const restoredUrl = urlByKey.get(w.imageSrc);
+      if (restoredUrl) return { ...w, imageSrc: restoredUrl };
+    }
+    return w;
+  });
+}
+
+function serializeEmbeddedImages(
+  words: WordData[],
+  blobByUrl?: Map<string, Blob>
+): { words: WordData[]; embeddedImages?: Record<string, Blob>; ok: boolean } {
+  let hasBlob = false;
+  for (const w of words) {
+    if (w.isImage && typeof w.imageSrc === 'string' && w.imageSrc.startsWith('blob:')) {
+      hasBlob = true;
+      break;
+    }
+  }
+  if (!hasBlob) return { words, ok: true };
+  if (!blobByUrl) return { words, ok: false };
+
+  const keyByUrl = new Map<string, string>();
+  const embeddedImages: Record<string, Blob> = {};
+  let nextIdx = 0;
+
+  const serializedWords = words.map(w => {
+    if (w.isImage && typeof w.imageSrc === 'string' && w.imageSrc.startsWith('blob:')) {
+      let key = keyByUrl.get(w.imageSrc);
+      if (!key) {
+        const blob = blobByUrl.get(w.imageSrc);
+        if (!blob) {
+          throw new Error('missing-blob');
+        }
+        key = `${IDB_IMG_PREFIX}${nextIdx++}`;
+        keyByUrl.set(w.imageSrc, key);
+        embeddedImages[key] = blob;
+      }
+      return { ...w, imageSrc: key };
+    }
+    return w;
+  });
+
+  return { words: serializedWords, embeddedImages, ok: true };
+}
+
 export async function processBook(
   bookRecord: BookRecord,
   storageProvider: FirestoreStorage
@@ -62,21 +120,23 @@ export async function processBook(
   const t0 = performance.now();
   const cached = await storageProvider.getParsedBook?.(bookRecord.id);
   if (cached && cached.words.length > 0) {
+    const restoredWords = restoreEmbeddedImages(cached.words as WordData[], cached.embeddedImages);
     const durationMs = Math.round(performance.now() - t0);
-    console.log(`[Startup] processBook cache HIT: ${durationMs}ms (${cached.words.length} words)`);
+    console.log(`[Startup] processBook cache HIT: ${durationMs}ms (${restoredWords.length} words)`);
     storageProvider.recordStartupTiming?.({
       event: 'processBook',
       durationMs,
       meta: {
         bookId: bookRecord.id,
         bookTitle: bookRecord.meta.title,
-        wordCount: cached.words.length,
+        wordCount: restoredWords.length,
         cacheHit: true,
+        embeddedImageCount: cached.embeddedImages ? Object.keys(cached.embeddedImages).length : 0,
       },
     });
     return {
       title: bookRecord.meta.title,
-      words: cached.words as WordData[],
+      words: restoredWords,
       sections: cached.sections,
       wordIndex: bookRecord.progress.wordIndex || 0,
       wpm: bookRecord.settings.wpm || 300,
@@ -85,16 +145,25 @@ export async function processBook(
   }
 
   const extension = bookRecord.meta.extension || 'epub';
+  const blobByUrl = extension === 'pdf' ? undefined : new Map<string, Blob>();
   const result = extension === 'pdf'
     ? await processPdf(bookRecord, storageProvider)
-    : await processEpub(bookRecord, storageProvider);
+    : await processEpub(bookRecord, storageProvider, blobByUrl);
 
-  const hasTransientBlobImages = result.words.some(
-    w => w.isImage && typeof w.imageSrc === 'string' && w.imageSrc.startsWith('blob:')
-  );
+  let serialized: { words: WordData[]; embeddedImages?: Record<string, Blob>; ok: boolean } = {
+    words: result.words,
+    ok: true,
+  };
+  try {
+    serialized = serializeEmbeddedImages(result.words, blobByUrl);
+  } catch {
+    serialized = { words: result.words, ok: false };
+  }
+
   const durationMs = Math.round(performance.now() - t0);
+  const embeddedImageCount = serialized.embeddedImages ? Object.keys(serialized.embeddedImages).length : 0;
   console.log(
-    `[Startup] processBook cache MISS: ${durationMs}ms (${result.words.length} words${hasTransientBlobImages ? ', skip cache: embedded images' : ''})`
+    `[Startup] processBook cache MISS: ${durationMs}ms (${result.words.length} words${!serialized.ok ? ', skip cache: missing image blob' : embeddedImageCount > 0 ? `, caching ${embeddedImageCount} images` : ''})`
   );
   storageProvider.recordStartupTiming?.({
     event: 'processBook',
@@ -104,12 +173,18 @@ export async function processBook(
       bookTitle: bookRecord.meta.title,
       wordCount: result.words.length,
       cacheHit: false,
-      skipCacheReason: hasTransientBlobImages ? 'embedded_images' : undefined,
+      embeddedImageCount,
+      skipCacheReason: serialized.ok ? undefined : 'missing_image_blob',
     },
   });
 
-  if (!hasTransientBlobImages && result.words.length > 0 && storageProvider.saveParsedBook) {
-    void storageProvider.saveParsedBook(bookRecord.id, result.words, result.sections);
+  if (serialized.ok && result.words.length > 0 && storageProvider.saveParsedBook) {
+    void storageProvider.saveParsedBook(
+      bookRecord.id,
+      serialized.words,
+      result.sections,
+      serialized.embeddedImages
+    );
   }
 
   return result;
@@ -237,7 +312,8 @@ async function loadChapterImages(
   book: any,
   itemBases: string[],
   doc: Document,
-  cache: Map<string, ResolvedImage | null>
+  cache: Map<string, ResolvedImage | null>,
+  blobByUrl?: Map<string, Blob>
 ): Promise<Map<string, ResolvedImage>> {
   const result = new Map<string, ResolvedImage>();
   const rawSrcs = new Set<string>();
@@ -268,6 +344,7 @@ async function loadChapterImages(
       const blob = await readArchiveBlob(book, candidates);
       if (blob) {
         const url = URL.createObjectURL(blob);
+        blobByUrl?.set(url, blob);
         const dims = await getBlobImageDimensions(blob);
         cached = { src: url, ...dims };
       } else {
@@ -325,7 +402,8 @@ async function loadChapterCss(
 
 export async function processEpub(
   bookRecord: BookRecord,
-  storageProvider: FirestoreStorage
+  storageProvider: FirestoreStorage,
+  blobByUrl?: Map<string, Blob>
 ): Promise<ProcessedBook> {
   let file = bookRecord.storage.localFile;
   if (!file) {
@@ -341,7 +419,7 @@ export async function processEpub(
   const bookTitle = metadata.title || bookRecord.meta.title;
 
   await book.loaded.navigation;
-  let allWords: WordData[] = [];
+  const allWords: WordData[] = [];
   const spine = book.spine as any;
   const hrefToStartIndex: Record<string, number> = {};
   // Every chapter of a book usually links the same stylesheet.
@@ -415,12 +493,14 @@ export async function processEpub(
           console.warn(`[Epub] Stylesheet handling failed for ${item.href}`, e);
         }
         try {
-          images = await loadChapterImages(book, bases, doc, imageCache);
+          images = await loadChapterImages(book, bases, doc, imageCache, blobByUrl);
         } catch (e) {
           console.warn(`[Epub] Image loading failed for ${item.href}`, e);
         }
         const sectionWords = extractWordsFromDoc(doc, { styles, images });
-        if (sectionWords.length > 0) allWords = [...allWords, ...sectionWords];
+        for (const word of sectionWords) {
+          allWords.push(word);
+        }
       } else {
         console.warn(`[Epub] No doc created for ${item.href}. Type of contents: ${typeof contents}`);
       }

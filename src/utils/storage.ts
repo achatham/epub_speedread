@@ -119,6 +119,7 @@ export interface ParsedBookCacheEntry {
   version: number;
   words: any[];
   sections: { label: string; startIndex: number }[];
+  embeddedImages?: Record<string, Blob>;
   cachedAt: number;
 }
 
@@ -297,6 +298,30 @@ export class FirestoreStorage {
     return id;
   }
 
+  private async hydrateAndSortBooks(docs: { data: () => unknown }[]): Promise<BookRecord[]> {
+    const books = docs.map(d => d.data() as BookRecord);
+    await Promise.all(
+      books.map(async book => {
+        const cached = await this.fileCache.getFile(book.id);
+        if (cached) {
+          book.storage.localFile = cached;
+        }
+      })
+    );
+    // Order books by most recent activity (reading or upload)
+    return books.sort((a, b) => (b.progress?.lastReadAt || 0) - (a.progress?.lastReadAt || 0));
+  }
+
+  async getCachedBooks(): Promise<BookRecord[]> {
+    try {
+      const snapshot = await getDocsFromCache(this.booksCollection);
+      if (snapshot.empty) return [];
+      return this.hydrateAndSortBooks(snapshot.docs);
+    } catch {
+      return [];
+    }
+  }
+
   async getAllBooks(): Promise<BookRecord[]> {
     let snapshot;
     try {
@@ -314,17 +339,7 @@ export class FirestoreStorage {
       }
     }
 
-    const books = snapshot.docs.map(d => d.data() as BookRecord);
-    
-    // Attach local files if cached
-    for (const book of books) {
-        const cached = await this.fileCache.getFile(book.id);
-        if (cached) {
-            book.storage.localFile = cached;
-        }
-    }
-    // Order books by most recent activity (reading or upload)
-    return books.sort((a, b) => (b.progress?.lastReadAt || 0) - (a.progress?.lastReadAt || 0));
+    return this.hydrateAndSortBooks(snapshot.docs);
   }
 
   /**
@@ -886,13 +901,15 @@ export class FirestoreStorage {
   async saveParsedBook(
     bookId: string,
     words: any[],
-    sections: { label: string; startIndex: number }[]
+    sections: { label: string; startIndex: number }[],
+    embeddedImages?: Record<string, Blob>
   ): Promise<void> {
     try {
       await this.fileCache.saveParsedBook(bookId, {
         version: PARSED_BOOK_CACHE_VERSION,
         words,
         sections,
+        ...(embeddedImages ? { embeddedImages } : {}),
         cachedAt: Date.now(),
       });
     } catch (e) {
