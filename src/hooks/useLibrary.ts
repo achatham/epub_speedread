@@ -1,9 +1,43 @@
 import { useEffect, useCallback, useRef } from 'react';
-import type { FirestoreStorage } from '../utils/storage';
+import { estimateJsonBytes, type BookRecord, type FirestoreStorage } from '../utils/storage';
 import { ref, getBytes } from 'firebase/storage';
 import { storage } from '../utils/firebase';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { forgetLocalProgress } from '../utils/progress';
+
+function estimateBooksBytes(books: BookRecord[]): number {
+    // Strip in-memory File/Blob references so we estimate Firestore metadata size only.
+    return estimateJsonBytes(books.map(b => ({ ...b, storage: { cloudUrl: b.storage?.cloudUrl } })));
+}
+
+function collectPageResourceSummary(): {
+    requestCount: number;
+    transferBytes: number;
+    decodedBytes: number;
+    jsBytes: number;
+    cssBytes: number;
+} | null {
+    if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+        return null;
+    }
+    const entries = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+    let transferBytes = 0;
+    let decodedBytes = 0;
+    let jsBytes = 0;
+    let cssBytes = 0;
+    for (const entry of entries) {
+        const xfer = entry.transferSize || 0;
+        const decoded = entry.decodedBodySize || 0;
+        transferBytes += xfer;
+        decodedBytes += decoded;
+        if (entry.initiatorType === 'script' || entry.name.endsWith('.js')) {
+            jsBytes += xfer || decoded;
+        } else if (entry.initiatorType === 'link' || entry.name.endsWith('.css')) {
+            cssBytes += xfer || decoded;
+        }
+    }
+    return { requestCount: entries.length, transferBytes, decodedBytes, jsBytes, cssBytes };
+}
 
 export function useLibrary(
     storageProvider: FirestoreStorage | null,
@@ -44,11 +78,12 @@ export function useLibrary(
                     if (!cancelled && cachedBooks.length > 0) {
                         showedCachedBooks = true;
                         const cacheMs = Math.round(performance.now() - t0);
-                        console.log(`[Startup] getAllBooks (cache): ${cacheMs}ms (${cachedBooks.length} books)`);
+                        const bytes = estimateBooksBytes(cachedBooks);
+                        console.log(`[Startup] getAllBooks (cache): ${cacheMs}ms (${cachedBooks.length} books, ${bytes}B)`);
                         storageProvider.recordStartupTiming?.({
                             event: 'getAllBooks',
                             durationMs: cacheMs,
-                            meta: { bookCount: cachedBooks.length, source: 'cache' },
+                            meta: { bookCount: cachedBooks.length, source: 'cache', bytes },
                         });
                         setLibrary(cachedBooks);
                         setIsLoadingLibrary(false);
@@ -60,11 +95,12 @@ export function useLibrary(
                     try {
                         const books = await storageProvider.getAllBooks();
                         const freshMs = Math.round(performance.now() - tFresh);
-                        console.log(`[Startup] getAllBooks (server): ${freshMs}ms (${books.length} books)`);
+                        const bytes = estimateBooksBytes(books);
+                        console.log(`[Startup] getAllBooks (server): ${freshMs}ms (${books.length} books, ${bytes}B)`);
                         storageProvider.recordStartupTiming?.({
                             event: 'getAllBooks',
                             durationMs: freshMs,
-                            meta: { bookCount: books.length, source: 'server' },
+                            meta: { bookCount: books.length, source: 'server', bytes },
                         });
                         if (!cancelled) {
                             setLibrary(books);
@@ -99,11 +135,12 @@ export function useLibrary(
                                 showedCached = true;
                                 setSessions(cached);
                                 const cacheMs = Math.round(performance.now() - tSessions);
-                                console.log(`[Startup] loadAggregatedSessions (cache): ${cacheMs}ms (${cached.length} aggregates)`);
+                                const bytes = estimateJsonBytes(cached);
+                                console.log(`[Startup] loadAggregatedSessions (cache): ${cacheMs}ms (${cached.length} aggregates, ${bytes}B)`);
                                 storageProvider.recordStartupTiming?.({
                                     event: 'loadAggregatedSessions',
                                     durationMs: cacheMs,
-                                    meta: { aggregates: cached.length, source: 'cache' },
+                                    meta: { aggregates: cached.length, source: 'cache', bytes },
                                 });
                             }
                         }
@@ -115,11 +152,21 @@ export function useLibrary(
                                 setSessions(fresh);
                             }
                             const serverMs = Math.round(performance.now() - tServer);
-                            console.log(`[Startup] loadAggregatedSessions (server): ${serverMs}ms (${fresh.length} aggregates)`);
+                            const bytes = estimateJsonBytes(fresh);
+                            console.log(`[Startup] loadAggregatedSessions (server): ${serverMs}ms (${fresh.length} aggregates, ${bytes}B)`);
                             storageProvider.recordStartupTiming?.({
                                 event: 'loadAggregatedSessions',
                                 durationMs: serverMs,
-                                meta: { aggregates: fresh.length, source: 'server' },
+                                meta: { aggregates: fresh.length, source: 'server', bytes },
+                            });
+                        }
+
+                        const resources = collectPageResourceSummary();
+                        if (!cancelled && resources) {
+                            storageProvider.recordStartupTiming?.({
+                                event: 'pageResources',
+                                durationMs: Math.round(performance.now()),
+                                meta: resources,
                             });
                         }
                     } catch (err) {

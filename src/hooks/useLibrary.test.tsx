@@ -195,13 +195,13 @@ describe('useLibrary loading lifecycle', () => {
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'getAllBooks',
-                meta: { bookCount: 1, source: 'server' },
+                meta: expect.objectContaining({ bookCount: 1, source: 'server' }),
             })
         );
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'loadAggregatedSessions',
-                meta: { aggregates: 1, source: 'cache' },
+                meta: expect.objectContaining({ aggregates: 1, source: 'cache' }),
             })
         );
 
@@ -217,7 +217,7 @@ describe('useLibrary loading lifecycle', () => {
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'loadAggregatedSessions',
-                meta: { aggregates: 2, source: 'server' },
+                meta: expect.objectContaining({ aggregates: 2, source: 'server' }),
             })
         );
     });
@@ -246,7 +246,7 @@ describe('useLibrary loading lifecycle', () => {
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'getAllBooks',
-                meta: { bookCount: 1, source: 'cache' },
+                meta: expect.objectContaining({ bookCount: 1, source: 'cache' }),
             })
         );
 
@@ -259,7 +259,7 @@ describe('useLibrary loading lifecycle', () => {
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'getAllBooks',
-                meta: { bookCount: 1, source: 'server' },
+                meta: expect.objectContaining({ bookCount: 1, source: 'server' }),
             })
         );
     });

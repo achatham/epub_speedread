@@ -113,6 +113,15 @@ function serializeEmbeddedImages(
   return { words: serializedWords, embeddedImages, ok: true };
 }
 
+function sumBlobBytes(embeddedImages?: Record<string, Blob>): number {
+  if (!embeddedImages) return 0;
+  let total = 0;
+  for (const blob of Object.values(embeddedImages)) {
+    total += blob.size || 0;
+  }
+  return total;
+}
+
 export async function processBook(
   bookRecord: BookRecord,
   storageProvider: FirestoreStorage
@@ -122,6 +131,7 @@ export async function processBook(
   if (cached && cached.words.length > 0) {
     const restoredWords = restoreEmbeddedImages(cached.words as WordData[], cached.embeddedImages);
     const durationMs = Math.round(performance.now() - t0);
+    const embeddedImageBytes = sumBlobBytes(cached.embeddedImages);
     console.log(`[Startup] processBook cache HIT: ${durationMs}ms (${restoredWords.length} words)`);
     storageProvider.recordStartupTiming?.({
       event: 'processBook',
@@ -132,6 +142,7 @@ export async function processBook(
         wordCount: restoredWords.length,
         cacheHit: true,
         embeddedImageCount: cached.embeddedImages ? Object.keys(cached.embeddedImages).length : 0,
+        embeddedImageBytes,
       },
     });
     return {
@@ -162,6 +173,8 @@ export async function processBook(
 
   const durationMs = Math.round(performance.now() - t0);
   const embeddedImageCount = serialized.embeddedImages ? Object.keys(serialized.embeddedImages).length : 0;
+  const embeddedImageBytes = sumBlobBytes(serialized.embeddedImages);
+  const fileBytes = bookRecord.storage.localFile?.size ?? 0;
   console.log(
     `[Startup] processBook cache MISS: ${durationMs}ms (${result.words.length} words${!serialized.ok ? ', skip cache: missing image blob' : embeddedImageCount > 0 ? `, caching ${embeddedImageCount} images` : ''})`
   );
@@ -174,6 +187,8 @@ export async function processBook(
       wordCount: result.words.length,
       cacheHit: false,
       embeddedImageCount,
+      embeddedImageBytes,
+      fileBytes,
       skipCacheReason: serialized.ok ? undefined : 'missing_image_blob',
     },
   });

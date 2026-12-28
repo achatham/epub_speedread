@@ -131,6 +131,35 @@ export interface StartupTimingEntry {
   meta?: Record<string, string | number | boolean | undefined>;
 }
 
+interface NetworkInformationLike {
+  effectiveType?: string;
+  downlink?: number;
+  rtt?: number;
+  saveData?: boolean;
+}
+
+function getNetworkInfo(): Record<string, string | number | boolean> | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+  if (!conn) return undefined;
+  const info: Record<string, string | number | boolean> = {};
+  if (typeof conn.effectiveType === 'string') info.effectiveType = conn.effectiveType;
+  if (typeof conn.downlink === 'number') info.downlinkMbps = conn.downlink;
+  if (typeof conn.rtt === 'number') info.rttMs = conn.rtt;
+  if (typeof conn.saveData === 'boolean') info.saveData = conn.saveData;
+  return Object.keys(info).length > 0 ? info : undefined;
+}
+
+/** Fast UTF-8 byte estimate for small JSON payloads (never throws). */
+export function estimateJsonBytes(value: unknown): number {
+  try {
+    const json = JSON.stringify(value);
+    return json ? json.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // Keep local cache for heavy assets (EPUBs, Audio, and parsed book words)
 interface FileCacheDB extends DBSchema {
   files: {
@@ -992,10 +1021,12 @@ export class FirestoreStorage {
    */
   async reconcileSessions(): Promise<ReadingSession[]> {
     if (!firestore) return [];
+    const t0 = performance.now();
     const fetched = await this.readCollectionCached(this.sessionsCollection);
     if (fetched === null) {
       return this.getCachedAggregatedSessions();
     }
+    const rawBytes = estimateJsonBytes(fetched);
     const implausibleIds = new Set(
       fetched.filter(isImplausiblySlowSession).map(s => s.id)
     );
@@ -1005,7 +1036,18 @@ export class FirestoreStorage {
     const surviving = implausibleIds.size > 0
       ? fetched.filter(s => !implausibleIds.has(s.id))
       : fetched;
-    return this.aggregateSessions(surviving);
+    const aggregates = await this.aggregateSessions(surviving);
+    this.recordStartupTiming({
+      event: 'reconcileSessionsRaw',
+      durationMs: Math.round(performance.now() - t0),
+      meta: {
+        rawCount: fetched.length,
+        rawBytes,
+        pruned: implausibleIds.size,
+        aggregates: aggregates.length,
+      },
+    });
+    return aggregates;
   }
 
   async saveChapterAudio(bookId: string, chapterIndex: number, speed: number, chunks: AudioChunk[]): Promise<void> {
@@ -1065,12 +1107,14 @@ export class FirestoreStorage {
         }
       }
 
+      const network = getNetworkInfo();
       const payload = {
         event: entry.event,
         durationMs: Math.round(entry.durationMs),
         timestamp: Date.now(),
         buildId: typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev',
         userAgent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'unknown',
+        ...(network ? { network } : {}),
         meta: cleanMeta,
       };
 
