@@ -526,24 +526,32 @@ function App() {
 
   const handleProcessBook = useCallback(async (bookRecord: BookRecord) => {
     if (!storageProvider) return;
+    const t0 = performance.now();
     try {
-      const result = await processBook(bookRecord, storageProvider);
+      // Load illustrations in the background so they never block opening a book.
+      storageProvider.getIllustrations(bookRecord.id)
+        .then(illusts => {
+          if (currentBookIdRef.current === bookRecord.id) {
+            ui.setIllustrations(illusts);
+          }
+        })
+        .catch(err => console.error("[App] Failed to load illustrations:", err));
 
-      const illusts = await storageProvider.getIllustrations(bookRecord.id);
-      ui.setIllustrations(illusts);
+      // Parse the book and fetch fresh book settings in parallel.
+      const [result, freshSettings] = await Promise.all([
+        processBook(bookRecord, storageProvider),
+        storageProvider.getBookSettings(bookRecord.id),
+      ]);
 
       // The record came from the library list, which is loaded once at startup
       // and can be hours stale in a long-lived tab. Ask the server and this
       // device's own record where reading actually got to.
-      // The same goes for its WPM.
-      const [start, freshSettings] = await Promise.all([
-        resolveStartPosition(storageProvider, bookRecord.id, {
-          wordIndex: result.wordIndex,
-          reachedAt: bookRecord.progress.lastReadAt || 0,
-          furthestWordIndex: bookRecord.progress.furthestWordIndex ?? bookRecord.progress.wordIndex ?? 0,
-        }),
-        storageProvider.getBookSettings(bookRecord.id),
-      ]);
+      const start = await resolveStartPosition(storageProvider, bookRecord.id, {
+        wordIndex: result.wordIndex,
+        reachedAt: bookRecord.progress.lastReadAt || 0,
+        furthestWordIndex: bookRecord.progress.furthestWordIndex ?? bookRecord.progress.wordIndex ?? 0,
+      });
+      console.log(`[Startup] handleProcessBook("${result.title}"): ${Math.round(performance.now() - t0)}ms (${result.words.length} words)`);
       const savedWpm = freshSettings?.wpm || result.wpm;
       const savedVanityRatio = freshSettings?.vanityWpmRatio ?? bookRecord.settings.vanityWpmRatio;
 

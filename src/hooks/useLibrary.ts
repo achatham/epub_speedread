@@ -31,22 +31,35 @@ export function useLibrary(
         setIsLoadingLibrary(true);
 
         const loadLibrary = async () => {
+            const t0 = performance.now();
             try {
-                // Prune implausibly slow sessions (e.g. stale entries showing a
-                // single page read over many hours) before reading history back.
-                const [books] = await Promise.all([
-                    storageProvider.getAllBooks(),
-                    storageProvider.pruneImplausibleSessions()
-                ]);
-                const history = await storageProvider.aggregateSessions();
+                // Only block startup on the book list — session pruning and
+                // aggregation scan every historical reading session and are
+                // only needed for the Stats modal, never for opening a book.
+                const books = await storageProvider.getAllBooks();
+                console.log(`[Startup] getAllBooks: ${Math.round(performance.now() - t0)}ms (${books.length} books)`);
 
                 if (!cancelled) {
                     setLibrary(books);
-                    setSessions(history);
+                    setIsLoadingLibrary(false);
                 }
+
+                // Defer heavy session maintenance off the critical startup path.
+                void (async () => {
+                    const tSessions = performance.now();
+                    try {
+                        await storageProvider.pruneImplausibleSessions();
+                        const history = await storageProvider.aggregateSessions();
+                        if (!cancelled) {
+                            setSessions(history);
+                        }
+                        console.log(`[Startup] background sessions maintenance: ${Math.round(performance.now() - tSessions)}ms (${history.length} aggregates)`);
+                    } catch (err) {
+                        console.error('Failed to maintain reading history', err);
+                    }
+                })();
             } catch (err) {
                 console.error('Failed to load library/history', err);
-            } finally {
                 if (!cancelled) {
                     setIsLoadingLibrary(false);
                 }
