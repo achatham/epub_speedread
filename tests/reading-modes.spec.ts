@@ -254,3 +254,86 @@ test('StatsView breaks out Spotlight and Trace stats separately by reading mode'
   await expect(page.locator('[data-testid="stats-mode-spotlight"]')).toContainText('300 wpm');
   await expect(page.locator('[data-testid="stats-mode-trace"]')).toContainText('240 wpm');
 });
+
+test('Center Scroll preceding context stays flush above page text after rotating landscape to portrait', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await loadBook(page);
+
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="reading-mode-trace"]').click();
+  await page.locator('[data-testid="pacer-unit-word"]').click();
+  await page.locator('[data-testid="trace-layout-scroll"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+
+  // Advance to page 2 so center-scroll-before renders preceding chapter context.
+  await page.locator('button:has-text("Next")').click();
+  const scrollBefore = page.locator('[data-testid="center-scroll-before"]');
+  await expect(scrollBefore).toBeVisible();
+
+  // Wait for layout measurement to settle in landscape.
+  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+
+  // Rotate to portrait (narrower width makes scrollBefore substantially taller).
+  await page.setViewportSize({ width: 800, height: 1280 });
+  await expect.poll(async () => Math.round((await readingArea.boundingBox())?.width ?? 0)).toBeLessThanOrEqual(800);
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+
+  // Measure the bottom of center-scroll-before vs the top of the current page's first word.
+  const overlap = await page.evaluate(() => {
+    const before = document.querySelector('[data-testid="center-scroll-before"]');
+    const beforeWords = before?.querySelectorAll('[data-word-idx]');
+    const lastBefore = beforeWords && beforeWords.length > 0 ? beforeWords[beforeWords.length - 1] : null;
+    const area = document.querySelector('[data-testid="paginated-reading-area"]');
+    const innerFirst = area?.querySelector(':scope > div:not([data-testid]) [data-word-idx]');
+    if (!lastBefore || !innerFirst) return null;
+    const lastBeforeRect = lastBefore.getBoundingClientRect();
+    const innerFirstRect = innerFirst.getBoundingClientRect();
+    return {
+      lastBeforeBottom: lastBeforeRect.bottom,
+      innerFirstTop: innerFirstRect.top,
+      delta: lastBeforeRect.bottom - innerFirstRect.top,
+    };
+  });
+
+  expect(overlap).not.toBeNull();
+  // Preceding context must end at or above the first word of the current page (no overlap).
+  expect(overlap!.delta).toBeLessThanOrEqual(4);
+});
+
+test('Center Scroll phrase mode snaps cleanly to the new page without animating through offset 0', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await loadBook(page);
+
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="reading-mode-trace"]').click();
+  await page.locator('[data-testid="pacer-unit-phrase"]').click();
+  await page.locator('[data-testid="trace-layout-scroll"]').click();
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+
+  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+
+  // Turn to page 2; the settled inner layer must snap with transition: none
+  // and keep the active pill vertically centered in the reading area.
+  await page.locator('button:has-text("Next")').click();
+  await expect(readingArea).toHaveAttribute('data-is-measuring', 'false');
+
+  const check = await page.evaluate(() => {
+    const area = document.querySelector('[data-testid="paginated-reading-area"]');
+    const inner = area?.querySelector(':scope > div:not([data-testid])') as HTMLElement | null;
+    const pill = document.querySelector('[data-testid="active-pacer-pill"]') as HTMLElement | null;
+    if (!area || !inner || !pill) return null;
+    const areaRect = area.getBoundingClientRect();
+    const pillRect = pill.getBoundingClientRect();
+    return {
+      innerTransition: inner.style.transition,
+      pillCenterOffset: Math.abs((pillRect.top + pillRect.bottom) / 2 - (areaRect.top + areaRect.bottom) / 2),
+    };
+  });
+
+  expect(check).not.toBeNull();
+  expect(check!.innerTransition).toContain('none');
+  expect(check!.pillCenterOffset).toBeLessThanOrEqual(8);
+});
+

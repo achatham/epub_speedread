@@ -112,8 +112,8 @@ export function PaginatedReaderView({
   const innerRef = useRef<HTMLDivElement>(null);
   const scrollBeforeRef = useRef<HTMLDivElement>(null);
   const scrollAfterRef = useRef<HTMLDivElement>(null);
-  const scrollBeforeHeightRef = useRef<number>(0);
   const prevScrollRenderStartRef = useRef<number | null>(null);
+  const prevScrollDimsRef = useRef<{ w: number; h: number } | null>(null);
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
@@ -461,20 +461,6 @@ export function PaginatedReaderView({
     spotlightStyle, isLineHighlightActive, maxImageHeight,
   ]);
 
-  // Measure scrollBefore height only when its content or typography changes,
-  // avoiding a synchronous forced reflow on every scrolled line.
-  useLayoutEffect(() => {
-    const el = scrollBeforeRef.current;
-    if (!el || !isCenterScrollMode || scrollBeforeStart >= renderStart) {
-      scrollBeforeHeightRef.current = 0;
-      return;
-    }
-    scrollBeforeHeightRef.current = el.offsetHeight;
-  }, [
-    isCenterScrollMode, scrollBeforeStart, renderStart,
-    fontSize, lineHeight, effectivePaddingLeft, effectivePaddingRight,
-  ]);
-
   const SCROLL_CONTEXT_AFTER_WORDS = 240;
   const scrollAfterStart = pageEndIndex ?? renderEnd;
   const scrollAfterEnd = isCenterScrollMode
@@ -498,15 +484,31 @@ export function PaginatedReaderView({
   const lastVisualLineBottom = visualLines.length > 0 ? visualLines[visualLines.length - 1].bottom : 0;
 
   // Apply Center Scroll transforms together with zero transition on page-turn
-  // frames so the new page snaps into place instead of flying vertically.
+  // or resize/rotation frames so layers snap cleanly instead of overlapping or
+  // animating through a stale offset=0 frame while isMeasuring is true.
+  // scrollBefore uses CSS translateY(-100%) so its bottom edge always stays
+  // flush with inner's top text edge using live layout height (zero reflows).
   useLayoutEffect(() => {
     if (!isCenterScrollMode) {
       prevScrollRenderStartRef.current = null;
+      prevScrollDimsRef.current = null;
+      return;
+    }
+    // Wait until the new page's measured geometry actually contains currentIndex
+    // (findVisualLineIndex clamps out-of-range indices to the old page's last chunk).
+    const isGeometryCurrent = isLineMode
+      ? activeLine !== null && currentIndex >= activeLine.start && currentIndex <= activeLine.end
+      : activePillRect !== null && currentIndex >= activePillRect.start && currentIndex <= activePillRect.end;
+    if (isMeasuring || !isGeometryCurrent) {
       return;
     }
     const isPageTurn = prevScrollRenderStartRef.current !== null && prevScrollRenderStartRef.current !== renderStart;
+    const isResize = prevScrollDimsRef.current !== null && areaDims !== null && (
+      prevScrollDimsRef.current.w !== areaDims.w || prevScrollDimsRef.current.h !== areaDims.h
+    );
     prevScrollRenderStartRef.current = renderStart;
-    const transition = isPageTurn ? 'none' : 'transform 140ms ease-out';
+    prevScrollDimsRef.current = areaDims;
+    const transition = isPageTurn || isResize ? 'none' : 'transform 140ms ease-out';
 
     const inner = innerRef.current;
     if (inner) {
@@ -516,7 +518,7 @@ export function PaginatedReaderView({
     const before = scrollBeforeRef.current;
     if (before && scrollBeforeStart < renderStart) {
       before.style.transition = transition;
-      before.style.transform = `translate3d(0, ${Math.round(innerPaddingTop + centerScrollOffsetY - scrollBeforeHeightRef.current)}px, 0)`;
+      before.style.transform = `translate3d(0, ${Math.round(innerPaddingTop + centerScrollOffsetY)}px, 0) translateY(-100%)`;
     }
     const after = scrollAfterRef.current;
     if (after && scrollAfterEnd > scrollAfterStart && lastVisualLineBottom > 0) {
@@ -524,7 +526,8 @@ export function PaginatedReaderView({
       after.style.transform = `translate3d(0, ${Math.round(lastVisualLineBottom + centerScrollOffsetY)}px, 0)`;
     }
   }, [
-    isCenterScrollMode, renderStart, innerPaddingTop, centerScrollOffsetY,
+    isCenterScrollMode, isMeasuring, isLineMode, currentIndex, activeLine, activePillRect,
+    renderStart, areaDims, innerPaddingTop, centerScrollOffsetY,
     scrollBeforeStart, scrollAfterStart, scrollAfterEnd, lastVisualLineBottom,
   ]);
 

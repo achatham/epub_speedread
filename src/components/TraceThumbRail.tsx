@@ -110,6 +110,12 @@ export function TraceThumbRail({
     const drag = dragRef.current;
     if (!pending || !drag) return;
     if (pageStart === pending.prevPageStart) return;
+    if (
+      stepUnits.length > 0 &&
+      (stepUnits[0].start < pageStart || stepUnits[stepUnits.length - 1].end >= pageEnd)
+    ) {
+      return;
+    }
 
     const toNext = pending.direction === 'next';
     const nextWord = toNext ? pageStart : Math.max(pageStart, pageEnd - 1);
