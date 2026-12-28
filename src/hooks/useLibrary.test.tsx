@@ -173,13 +173,15 @@ describe('useLibrary loading lifecycle', () => {
         });
 
         const aggregateSessions = vi.fn().mockResolvedValue([{ id: 's1' }]);
+        const recordStartupTiming = vi.fn();
         const provider = {
             getAllBooks: vi.fn().mockResolvedValue([makeBook('book-1', 'Fast Book')]),
             pruneImplausibleSessions: vi.fn(() => prunePromise),
             aggregateSessions,
+            recordStartupTiming,
         } as unknown as FirestoreStorage;
 
-        renderHook(() => useLibrary(provider, null, vi.fn(), false, null));
+        renderHook(() => useLibrary(provider, null, vi.fn(), false, null, 0));
 
         // UI is unblocked as soon as books resolve, even though prune is still hanging.
         await waitFor(() => {
@@ -187,6 +189,12 @@ describe('useLibrary loading lifecycle', () => {
             expect(useLibraryStore.getState().library.map((b) => b.id)).toEqual(['book-1']);
         });
         expect(useLibraryStore.getState().sessions).toEqual([]);
+        expect(recordStartupTiming).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'getAllBooks',
+                meta: { bookCount: 1 },
+            })
+        );
 
         // When background maintenance completes, sessions populate seamlessly.
         await act(async () => {
@@ -196,5 +204,11 @@ describe('useLibrary loading lifecycle', () => {
             expect(aggregateSessions).toHaveBeenCalledTimes(1);
             expect(useLibraryStore.getState().sessions).toHaveLength(1);
         });
+        expect(recordStartupTiming).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'backgroundSessionsMaintenance',
+                meta: { aggregates: 1 },
+            })
+        );
     });
 });

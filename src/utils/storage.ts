@@ -124,6 +124,12 @@ export interface ParsedBookCacheEntry {
 
 export const PARSED_BOOK_CACHE_VERSION = 1;
 
+export interface StartupTimingEntry {
+  event: string;
+  durationMs: number;
+  meta?: Record<string, string | number | boolean | undefined>;
+}
+
 // Keep local cache for heavy assets (EPUBs, Audio, and parsed book words)
 interface FileCacheDB extends DBSchema {
   files: {
@@ -223,6 +229,10 @@ export class FirestoreStorage {
 
   private get aggregatedSessionsCollection() {
     return collection(this.userDocRef, 'aggregatedSessions');
+  }
+
+  private get debugTimingsCollection() {
+    return collection(this.userDocRef, 'debugTimings');
   }
 
   async getSettings(): Promise<UserSettings | null> {
@@ -887,6 +897,40 @@ export class FirestoreStorage {
       });
     } catch (e) {
       console.warn('[Storage] Failed to save parsed book cache:', e);
+    }
+  }
+
+  /**
+   * Fire-and-forget upload of lightweight startup/load timing telemetry under
+   * `users/{uid}/debugTimings` so mobile timings can be inspected without screenshots.
+   * Never throws or blocks the caller.
+   */
+  recordStartupTiming(entry: StartupTimingEntry): void {
+    if (!firestore) return;
+    try {
+      const cleanMeta: Record<string, string | number | boolean> = {};
+      if (entry.meta) {
+        for (const [k, v] of Object.entries(entry.meta)) {
+          if (v !== undefined) {
+            cleanMeta[k] = v;
+          }
+        }
+      }
+
+      const payload = {
+        event: entry.event,
+        durationMs: Math.round(entry.durationMs),
+        timestamp: Date.now(),
+        buildId: typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev',
+        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'unknown',
+        meta: cleanMeta,
+      };
+
+      void setDoc(doc(this.debugTimingsCollection), payload).catch(() => {
+        // Telemetry upload must never interfere with reading or offline use.
+      });
+    } catch {
+      // Swallow synchronous errors (e.g. uninitialized mock state).
     }
   }
 }

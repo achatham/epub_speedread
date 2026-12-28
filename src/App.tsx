@@ -18,7 +18,7 @@ import { useLibrary } from './hooks/useLibrary';
 import { usePlayback } from './hooks/usePlayback';
 import { useReadingSession } from './hooks/useReadingSession';
 import { useProgressSync } from './hooks/useProgressSync';
-import { resolveStartPosition, forgetLocalProgress, writeLocalProgress } from './utils/progress';
+import { resolveStartPosition, forgetLocalProgress, writeLocalProgress, mergeProgress, readLocalProgress } from './utils/progress';
 
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useReaderStore } from './stores/useReaderStore';
@@ -537,47 +537,93 @@ function App() {
         })
         .catch(err => console.error("[App] Failed to load illustrations:", err));
 
-      // Parse the book and fetch fresh book settings in parallel.
-      const [result, freshSettings] = await Promise.all([
-        processBook(bookRecord, storageProvider),
-        storageProvider.getBookSettings(bookRecord.id),
-      ]);
+      // Parse the book locally without blocking on Firestore network calls.
+      const result = await processBook(bookRecord, storageProvider);
 
-      // The record came from the library list, which is loaded once at startup
-      // and can be hours stale in a long-lived tab. Ask the server and this
-      // device's own record where reading actually got to.
-      const start = await resolveStartPosition(storageProvider, bookRecord.id, {
+      const recorded = {
         wordIndex: result.wordIndex,
         reachedAt: bookRecord.progress.lastReadAt || 0,
         furthestWordIndex: bookRecord.progress.furthestWordIndex ?? bookRecord.progress.wordIndex ?? 0,
-      });
-      console.log(`[Startup] handleProcessBook("${result.title}"): ${Math.round(performance.now() - t0)}ms (${result.words.length} words)`);
-      const savedWpm = freshSettings?.wpm || result.wpm;
-      const savedVanityRatio = freshSettings?.vanityWpmRatio ?? bookRecord.settings.vanityWpmRatio;
+      };
+      const local = readLocalProgress(bookRecord.id);
+      const { position: initialStart } = mergeProgress(local, recorded);
+      const initialWpm = result.wpm;
+      const initialVanityRatio = bookRecord.settings.vanityWpmRatio;
 
       lastLoadedBookIdRef.current = bookRecord.id;
       setBookTitle(result.title);
       setWords(result.words);
       setSections(result.sections);
-      setCurrentIndex(start.wordIndex);
+      setCurrentIndex(initialStart.wordIndex);
 
-      let targetWpm = Math.round(savedWpm);
+      let targetWpm = Math.round(initialWpm);
       // Sanity check to recover from corrupted data
       if (targetWpm > 1200 || targetWpm < 100) {
         targetWpm = 300;
       }
-      if (targetWpm !== savedWpm) {
+      if (targetWpm !== initialWpm) {
         storageProvider.updateBookWpm(bookRecord.id, targetWpm).catch(e => console.error("Failed to recover WPM:", e));
       }
       setWpm(targetWpm);
 
       // Initialize vanityWpmRatio from book settings
-      if (savedVanityRatio !== undefined) {
-        setRsvpSettings({ vanityWpmRatio: savedVanityRatio });
+      if (initialVanityRatio !== undefined) {
+        setRsvpSettings({ vanityWpmRatio: initialVanityRatio });
       }
 
       setRealEndIndex(result.realEndIndex);
-      setFurthestIndex(start.furthestWordIndex);
+      setFurthestIndex(initialStart.furthestWordIndex);
+      const openMs = Math.round(performance.now() - t0);
+      console.log(`[Startup] handleProcessBook("${result.title}"): ${openMs}ms (${result.words.length} words)`);
+      storageProvider.recordStartupTiming?.({
+        event: 'handleProcessBook',
+        durationMs: openMs,
+        meta: {
+          bookId: bookRecord.id,
+          bookTitle: result.title,
+          wordCount: result.words.length,
+        },
+      });
+
+      // Reconcile latest cloud progress and book settings in the background so
+      // LTE/VPN latency never stalls opening the book.
+      const tRemoteStart = performance.now();
+      void resolveStartPosition(storageProvider, bookRecord.id, recorded)
+        .then(remoteStart => {
+          const remoteMs = Math.round(performance.now() - tRemoteStart);
+          let caughtUp = false;
+          if (currentBookIdRef.current === bookRecord.id) {
+            if (remoteStart.furthestWordIndex > initialStart.furthestWordIndex) {
+              setFurthestIndex(remoteStart.furthestWordIndex);
+            }
+            if (remoteStart.reachedAt > initialStart.reachedAt && remoteStart.wordIndex !== initialStart.wordIndex) {
+              caughtUp = true;
+              console.log(`[Startup] Caught up to newer remote position: ${initialStart.wordIndex} -> ${remoteStart.wordIndex}`);
+              setCurrentIndex(remoteStart.wordIndex);
+            }
+          }
+          storageProvider.recordStartupTiming?.({
+            event: 'resolveStartPosition',
+            durationMs: remoteMs,
+            meta: {
+              bookId: bookRecord.id,
+              caughtUp,
+            },
+          });
+        })
+        .catch(err => console.warn("[App] Background progress sync failed:", err));
+
+      void storageProvider.getBookSettings(bookRecord.id)
+        .then(freshSettings => {
+          if (currentBookIdRef.current !== bookRecord.id || !freshSettings) return;
+          if (freshSettings.wpm && freshSettings.wpm >= 100 && freshSettings.wpm <= 1200) {
+            setWpm(Math.round(freshSettings.wpm));
+          }
+          if (freshSettings.vanityWpmRatio !== undefined) {
+            setRsvpSettings({ vanityWpmRatio: freshSettings.vanityWpmRatio });
+          }
+        })
+        .catch(err => console.warn("[App] Background book settings sync failed:", err));
 
       if (result.realEndQuote) {
         // Just to update the local library state if needed

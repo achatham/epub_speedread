@@ -10,7 +10,8 @@ export function useLibrary(
     currentBookId: string | null,
     handleSelectBook: (id: string) => void,
     isSettingsLoading: boolean,
-    lastBookId: string | null | undefined
+    lastBookId: string | null | undefined,
+    sessionMaintenanceDelayMs: number = 3000
 ) {
     const library = useLibraryStore((state) => state.library);
     const isLoadingLibrary = useLibraryStore((state) => state.isLoadingLibrary);
@@ -28,6 +29,7 @@ export function useLibrary(
         }
 
         let cancelled = false;
+        let maintenanceTimer: number | undefined;
         setIsLoadingLibrary(true);
 
         const loadLibrary = async () => {
@@ -37,27 +39,50 @@ export function useLibrary(
                 // aggregation scan every historical reading session and are
                 // only needed for the Stats modal, never for opening a book.
                 const books = await storageProvider.getAllBooks();
-                console.log(`[Startup] getAllBooks: ${Math.round(performance.now() - t0)}ms (${books.length} books)`);
+                const getAllBooksMs = Math.round(performance.now() - t0);
+                console.log(`[Startup] getAllBooks: ${getAllBooksMs}ms (${books.length} books)`);
+                storageProvider.recordStartupTiming?.({
+                    event: 'getAllBooks',
+                    durationMs: getAllBooksMs,
+                    meta: { bookCount: books.length },
+                });
 
                 if (!cancelled) {
                     setLibrary(books);
                     setIsLoadingLibrary(false);
                 }
 
-                // Defer heavy session maintenance off the critical startup path.
-                void (async () => {
+                // Defer heavy 7k+ session maintenance briefly so it doesn't
+                // contend with opening the user's book over mobile LTE/VPN.
+                const runMaintenance = async () => {
+                    if (cancelled) return;
                     const tSessions = performance.now();
                     try {
                         await storageProvider.pruneImplausibleSessions();
+                        if (cancelled) return;
                         const history = await storageProvider.aggregateSessions();
                         if (!cancelled) {
                             setSessions(history);
                         }
-                        console.log(`[Startup] background sessions maintenance: ${Math.round(performance.now() - tSessions)}ms (${history.length} aggregates)`);
+                        const maintenanceMs = Math.round(performance.now() - tSessions);
+                        console.log(`[Startup] background sessions maintenance: ${maintenanceMs}ms (${history.length} aggregates)`);
+                        storageProvider.recordStartupTiming?.({
+                            event: 'backgroundSessionsMaintenance',
+                            durationMs: maintenanceMs,
+                            meta: { aggregates: history.length },
+                        });
                     } catch (err) {
                         console.error('Failed to maintain reading history', err);
                     }
-                })();
+                };
+
+                if (sessionMaintenanceDelayMs <= 0) {
+                    void runMaintenance();
+                } else {
+                    maintenanceTimer = window.setTimeout(() => {
+                        void runMaintenance();
+                    }, sessionMaintenanceDelayMs);
+                }
             } catch (err) {
                 console.error('Failed to load library/history', err);
                 if (!cancelled) {
@@ -70,8 +95,11 @@ export function useLibrary(
 
         return () => {
             cancelled = true;
+            if (maintenanceTimer !== undefined) {
+                window.clearTimeout(maintenanceTimer);
+            }
         };
-    }, [storageProvider, setLibrary, setSessions, setIsLoadingLibrary]);
+    }, [storageProvider, setLibrary, setSessions, setIsLoadingLibrary, sessionMaintenanceDelayMs]);
 
     // Auto-open logic, only once per app session after both settings and library finish loading
     useEffect(() => {

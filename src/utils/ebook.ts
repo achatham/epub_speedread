@@ -62,7 +62,18 @@ export async function processBook(
   const t0 = performance.now();
   const cached = await storageProvider.getParsedBook?.(bookRecord.id);
   if (cached && cached.words.length > 0) {
-    console.log(`[Startup] processBook cache HIT: ${Math.round(performance.now() - t0)}ms (${cached.words.length} words)`);
+    const durationMs = Math.round(performance.now() - t0);
+    console.log(`[Startup] processBook cache HIT: ${durationMs}ms (${cached.words.length} words)`);
+    storageProvider.recordStartupTiming?.({
+      event: 'processBook',
+      durationMs,
+      meta: {
+        bookId: bookRecord.id,
+        bookTitle: bookRecord.meta.title,
+        wordCount: cached.words.length,
+        cacheHit: true,
+      },
+    });
     return {
       title: bookRecord.meta.title,
       words: cached.words as WordData[],
@@ -81,9 +92,21 @@ export async function processBook(
   const hasTransientBlobImages = result.words.some(
     w => w.isImage && typeof w.imageSrc === 'string' && w.imageSrc.startsWith('blob:')
   );
+  const durationMs = Math.round(performance.now() - t0);
   console.log(
-    `[Startup] processBook cache MISS: ${Math.round(performance.now() - t0)}ms (${result.words.length} words${hasTransientBlobImages ? ', skip cache: embedded images' : ''})`
+    `[Startup] processBook cache MISS: ${durationMs}ms (${result.words.length} words${hasTransientBlobImages ? ', skip cache: embedded images' : ''})`
   );
+  storageProvider.recordStartupTiming?.({
+    event: 'processBook',
+    durationMs,
+    meta: {
+      bookId: bookRecord.id,
+      bookTitle: bookRecord.meta.title,
+      wordCount: result.words.length,
+      cacheHit: false,
+      skipCacheReason: hasTransientBlobImages ? 'embedded_images' : undefined,
+    },
+  });
 
   if (!hasTransientBlobImages && result.words.length > 0 && storageProvider.saveParsedBook) {
     void storageProvider.saveParsedBook(bookRecord.id, result.words, result.sections);
