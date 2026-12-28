@@ -89,15 +89,13 @@ export function TraceThumbRail({
   const chaseRafRef = useRef<number | null>(null);
 
   // Active-time rolling WPM tracker persists across finger lifts/repositions,
-  // excluding lift air-time while remaining responsive to actual reading speed.
+  // keeping real reading pace honest while resetting after long idle pauses.
   const paceStateRef = useRef<TracePaceState>(EMPTY_TRACE_PACE_STATE);
-  const pendingRepositionAnchorRef = useRef<boolean>(false);
   const lastTrackedIndexRef = useRef<number>(currentIndex);
   const hideWpmTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     paceStateRef.current = EMPTY_TRACE_PACE_STATE;
-    pendingRepositionAnchorRef.current = false;
     setLiveWpm(null);
   }, [unit]);
 
@@ -112,12 +110,9 @@ export function TraceThumbRail({
       hideWpmTimerRef.current = null;
     }
 
-    const isRepositionAnchor = pendingRepositionAnchorRef.current;
-    pendingRepositionAnchorRef.current = false;
     const maxStepWords = unit === 'word' ? 2 : unit === 'phrase' ? 6 : 25;
 
     const nextState = recordTracePaceStep(paceStateRef.current, Date.now(), dWords, {
-      isRepositionAnchor,
       maxStepWords,
     });
     paceStateRef.current = nextState;
@@ -195,7 +190,7 @@ export function TraceThumbRail({
       drag.lastUnitIdx = nextUnit;
       const targetWord = stepUnits[nextUnit]?.start ?? drag.lastIndex;
       drag.lastIndex = targetWord;
-      navigator.vibrate?.(5);
+      if (unit === 'line') navigator.vibrate?.(5);
       onIndexChange(targetWord);
       if (drag.lastUnitIdx !== drag.desiredUnitIdx) {
         chaseRafRef.current = requestAnimationFrame(step);
@@ -250,11 +245,9 @@ export function TraceThumbRail({
       if (Math.abs(deltaY) < DRAG_THRESHOLD_PX) return;
       drag.isScrubbing = true;
       // Anchor scrubbing cleanly from the threshold crossing so the first unit
-      // doesn't jump abruptly on initial touch, and exclude lift air-time from WPM.
+      // doesn't jump abruptly on initial touch. Normal finger-lift time stays
+      // in the WPM denominator so the readout reflects true reading pace.
       drag.startY = e.clientY;
-      if (paceStateRef.current.lastStepTime !== null) {
-        pendingRepositionAnchorRef.current = true;
-      }
       return;
     }
 
@@ -278,7 +271,7 @@ export function TraceThumbRail({
           cancelChase();
           drag.lastUnitIdx = drag.desiredUnitIdx;
           drag.lastIndex = result.targetWordIndex;
-          navigator.vibrate?.(5);
+          if (unit === 'line') navigator.vibrate?.(5);
           onIndexChange(result.targetWordIndex);
         } else {
           // Step one unit immediately, then sweep smoothly across any remaining units.
@@ -286,7 +279,7 @@ export function TraceThumbRail({
           drag.lastUnitIdx = nextUnit;
           const nextWord = stepUnits[nextUnit]?.start ?? result.targetWordIndex;
           drag.lastIndex = nextWord;
-          navigator.vibrate?.(5);
+          if (unit === 'line') navigator.vibrate?.(5);
           onIndexChange(nextWord);
           scheduleChunkChase();
         }
