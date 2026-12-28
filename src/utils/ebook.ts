@@ -59,11 +59,37 @@ export async function processBook(
   bookRecord: BookRecord,
   storageProvider: FirestoreStorage
 ): Promise<ProcessedBook> {
-  const extension = bookRecord.meta.extension || 'epub';
-  if (extension === 'pdf') {
-    return processPdf(bookRecord, storageProvider);
+  const t0 = performance.now();
+  const cached = await storageProvider.getParsedBook?.(bookRecord.id);
+  if (cached && cached.words.length > 0) {
+    console.log(`[Startup] processBook cache HIT: ${Math.round(performance.now() - t0)}ms (${cached.words.length} words)`);
+    return {
+      title: bookRecord.meta.title,
+      words: cached.words as WordData[],
+      sections: cached.sections,
+      wordIndex: bookRecord.progress.wordIndex || 0,
+      wpm: bookRecord.settings.wpm || 300,
+      realEndIndex: bookRecord.analysis.realEndIndex || null,
+    };
   }
-  return processEpub(bookRecord, storageProvider);
+
+  const extension = bookRecord.meta.extension || 'epub';
+  const result = extension === 'pdf'
+    ? await processPdf(bookRecord, storageProvider)
+    : await processEpub(bookRecord, storageProvider);
+
+  const hasTransientBlobImages = result.words.some(
+    w => w.isImage && typeof w.imageSrc === 'string' && w.imageSrc.startsWith('blob:')
+  );
+  console.log(
+    `[Startup] processBook cache MISS: ${Math.round(performance.now() - t0)}ms (${result.words.length} words${hasTransientBlobImages ? ', skip cache: embedded images' : ''})`
+  );
+
+  if (!hasTransientBlobImages && result.words.length > 0 && storageProvider.saveParsedBook) {
+    void storageProvider.saveParsedBook(bookRecord.id, result.words, result.sections);
+  }
+
+  return result;
 }
 
 export async function processPdf(

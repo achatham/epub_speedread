@@ -54,3 +54,48 @@ describe('findQuoteIndex', () => {
     expect(index).toBe(5);
   });
 });
+
+describe('processBook cache', () => {
+  it('returns cached words and sections without reading the raw file on a cache HIT', async () => {
+    const { vi } = await import('vitest');
+    const { processBook } = await import('./ebook');
+
+    const cachedWords = createWords('Cached opening words');
+    const cachedSections = [{ label: 'Chapter 1', startIndex: 0 }];
+    const getBook = vi.fn();
+    const saveParsedBook = vi.fn();
+
+    const storageProvider = {
+      getParsedBook: vi.fn().mockResolvedValue({
+        version: 1,
+        words: cachedWords,
+        sections: cachedSections,
+        cachedAt: Date.now(),
+      }),
+      getBook,
+      saveParsedBook,
+    } as any;
+
+    const bookRecord = {
+      id: 'book-123',
+      meta: { title: 'Dune', addedAt: 0, extension: 'epub', totalWords: 3 },
+      progress: { wordIndex: 2, lastReadAt: 1000 },
+      settings: { wpm: 350 },
+      analysis: { realEndIndex: 3 },
+      storage: {},
+    } as any;
+
+    const result = await processBook(bookRecord, storageProvider);
+
+    expect(result).toEqual({
+      title: 'Dune',
+      words: cachedWords,
+      sections: cachedSections,
+      wordIndex: 2,
+      wpm: 350,
+      realEndIndex: 3,
+    });
+    expect(getBook).not.toHaveBeenCalled();
+    expect(saveParsedBook).not.toHaveBeenCalled();
+  });
+});

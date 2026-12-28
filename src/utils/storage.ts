@@ -115,7 +115,16 @@ export interface AudioChunk {
   wordCount: number;
 }
 
-// Keep local cache for heavy assets (EPUBs + Audio)
+export interface ParsedBookCacheEntry {
+  version: number;
+  words: any[];
+  sections: { label: string; startIndex: number }[];
+  cachedAt: number;
+}
+
+export const PARSED_BOOK_CACHE_VERSION = 1;
+
+// Keep local cache for heavy assets (EPUBs, Audio, and parsed book words)
 interface FileCacheDB extends DBSchema {
   files: {
     key: string;
@@ -125,21 +134,33 @@ interface FileCacheDB extends DBSchema {
     key: string;
     value: { id: string; chunks: AudioChunk[] };
   };
+  parsedBooks: {
+    key: string;
+    value: ParsedBookCacheEntry; // Keyed by bookId
+  };
 }
 
 const DB_NAME = 'epub-rsvp-files';
 const FILE_STORE = 'files';
 const AUDIO_STORE = 'chapterAudio';
+const PARSED_BOOK_STORE = 'parsedBooks';
 
 // Helper for local file caching
 class LocalFileCache {
   private dbPromise: Promise<IDBPDatabase<FileCacheDB>>;
 
   constructor() {
-    this.dbPromise = openDB<FileCacheDB>(DB_NAME, 1, {
+    this.dbPromise = openDB<FileCacheDB>(DB_NAME, 2, {
       upgrade(db) {
-        db.createObjectStore(FILE_STORE);
-        db.createObjectStore(AUDIO_STORE, { keyPath: 'id' });
+        if (!db.objectStoreNames.contains(FILE_STORE)) {
+          db.createObjectStore(FILE_STORE);
+        }
+        if (!db.objectStoreNames.contains(AUDIO_STORE)) {
+          db.createObjectStore(AUDIO_STORE, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(PARSED_BOOK_STORE)) {
+          db.createObjectStore(PARSED_BOOK_STORE);
+        }
       },
     });
   }
@@ -153,7 +174,17 @@ class LocalFileCache {
   }
 
   async deleteFile(bookId: string): Promise<void> {
-    await (await this.dbPromise).delete(FILE_STORE, bookId);
+    const db = await this.dbPromise;
+    await db.delete(FILE_STORE, bookId);
+    await db.delete(PARSED_BOOK_STORE, bookId);
+  }
+
+  async getParsedBook(bookId: string): Promise<ParsedBookCacheEntry | undefined> {
+    return (await this.dbPromise).get(PARSED_BOOK_STORE, bookId);
+  }
+
+  async saveParsedBook(bookId: string, entry: ParsedBookCacheEntry): Promise<void> {
+    await (await this.dbPromise).put(PARSED_BOOK_STORE, entry, bookId);
   }
 
   async getAudio(id: string): Promise<AudioChunk[] | undefined> {
@@ -829,5 +860,33 @@ export class FirestoreStorage {
   async getChapterAudio(bookId: string, chapterIndex: number, speed: number): Promise<AudioChunk[] | undefined> {
     const id = `${bookId}-${chapterIndex}-${speed}`;
     return this.fileCache.getAudio(id);
+  }
+
+  async getParsedBook(bookId: string): Promise<ParsedBookCacheEntry | undefined> {
+    try {
+      const entry = await this.fileCache.getParsedBook(bookId);
+      if (!entry || entry.version !== PARSED_BOOK_CACHE_VERSION) return undefined;
+      return entry;
+    } catch (e) {
+      console.warn('[Storage] Failed to read parsed book cache:', e);
+      return undefined;
+    }
+  }
+
+  async saveParsedBook(
+    bookId: string,
+    words: any[],
+    sections: { label: string; startIndex: number }[]
+  ): Promise<void> {
+    try {
+      await this.fileCache.saveParsedBook(bookId, {
+        version: PARSED_BOOK_CACHE_VERSION,
+        words,
+        sections,
+        cachedAt: Date.now(),
+      });
+    } catch (e) {
+      console.warn('[Storage] Failed to save parsed book cache:', e);
+    }
   }
 }
