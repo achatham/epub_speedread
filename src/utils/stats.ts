@@ -341,3 +341,44 @@ export function getAggregationPlan(
 
   return { deleteIds, upsertSessions, sessions };
 }
+
+/**
+ * Incrementally folds a single newly logged session into the in-memory daily
+ * aggregates list (O(n) over ~200 daily aggregates instead of scanning thousands
+ * of raw session docs). Keeps Stats live and offline-accurate during reading;
+ * the authoritative full rebuild still runs once in the background at startup.
+ */
+export function mergeSessionIntoAggregates(
+  existingAggregates: ReadingSession[],
+  incoming: Omit<ReadingSession, 'id'>
+): ReadingSession[] {
+  const key = getSessionKey({ ...incoming, id: '' });
+  const words = incoming.wordsRead || Math.max(0, incoming.endWordIndex - incoming.startWordIndex);
+  const idx = existingAggregates.findIndex(s => s.id === key);
+
+  if (idx === -1) {
+    const created: ReadingSession = {
+      ...incoming,
+      id: key,
+      wordsRead: words,
+      type: (incoming.type || 'reading') as ReadingSession['type'],
+    };
+    return [created, ...existingAggregates].sort((a, b) => b.startTime - a.startTime);
+  }
+
+  const prev = existingAggregates[idx];
+  const updated: ReadingSession = {
+    ...prev,
+    startTime: Math.min(prev.startTime, incoming.startTime),
+    endTime: Math.max(prev.endTime, incoming.endTime),
+    startWordIndex: Math.min(prev.startWordIndex, incoming.startWordIndex),
+    endWordIndex: Math.max(prev.endWordIndex, incoming.endWordIndex),
+    wordsRead: getSessionWordsRead(prev) + words,
+    durationSeconds: prev.durationSeconds + incoming.durationSeconds,
+    bookTitle: incoming.bookTitle || prev.bookTitle,
+  };
+
+  const next = [...existingAggregates];
+  next[idx] = updated;
+  return next.sort((a, b) => b.startTime - a.startTime);
+}

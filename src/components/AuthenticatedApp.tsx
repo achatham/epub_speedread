@@ -5,6 +5,7 @@ import { AudioBookPlayer } from '../utils/AudioBookPlayer';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
+import { mergeSessionIntoAggregates } from '../utils/stats';
 
 interface AuthenticatedAppProps {
     handleSelectBook: (id: string) => void;
@@ -100,7 +101,7 @@ export function AuthenticatedApp({
 - Desired WPM: ${wpm}
 - Effective WPM: ${effectiveWpm}`);
 
-                        storageProvider.logReadingSession({
+                        const listeningSession = {
                             bookId: currentBookId,
                             bookTitle: bookTitle,
                             startTime: stats.startTime,
@@ -109,10 +110,10 @@ export function AuthenticatedApp({
                             endWordIndex: stats.endWordIndex,
                             wordsRead: wordsRead,
                             durationSeconds: stats.durationSeconds,
-                            type: 'listening'
-                        }).then(async () => {
-                            setSessions(await storageProvider.aggregateSessions());
-                        });
+                            type: 'listening' as const
+                        };
+                        setSessions(prev => mergeSessionIntoAggregates(prev, listeningSession));
+                        storageProvider.logReadingSession(listeningSession).catch(console.error);
                     }
                 },
                 onError: (msg) => alert(msg)

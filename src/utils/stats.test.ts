@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildAggregatedSessions, getAggregationPlan, getSessionKey, getHistoryRangeData, getBookProgressTrendData, calculateFinishedBooks, isImplausiblySlowSession, getRangeThreshold, wordsToPages } from './stats';
+import { buildAggregatedSessions, getAggregationPlan, getSessionKey, getHistoryRangeData, getBookProgressTrendData, calculateFinishedBooks, isImplausiblySlowSession, getRangeThreshold, mergeSessionIntoAggregates, wordsToPages } from './stats';
 import type { ReadingSession, BookRecord } from './storage';
 
 // Mock crypto.randomUUID
@@ -458,5 +458,59 @@ describe('reading mode stats separation', () => {
         expect(todayMin.spotlight).toBeCloseTo(2);
         expect(todayMin.trace).toBeCloseTo(1.5);
         expect(todayMin.paginated).toBeCloseTo(0.5);
+    });
+});
+
+describe('mergeSessionIntoAggregates', () => {
+    it('folds new sessions incrementally into matching book+day+type aggregates without duplicating', () => {
+        const baseTime = new Date('2026-12-27T10:00:00').getTime();
+        const first = {
+            bookId: 'book-a',
+            bookTitle: 'Book A',
+            startTime: baseTime,
+            endTime: baseTime + 30_000,
+            startWordIndex: 0,
+            endWordIndex: 150,
+            wordsRead: 150,
+            durationSeconds: 30,
+            type: 'trace' as const,
+        };
+        const second = {
+            bookId: 'book-a',
+            bookTitle: 'Book A',
+            startTime: baseTime + 60_000,
+            endTime: baseTime + 120_000,
+            startWordIndex: 150,
+            endWordIndex: 450,
+            wordsRead: 300,
+            durationSeconds: 60,
+            type: 'trace' as const,
+        };
+        const differentMode = {
+            bookId: 'book-a',
+            bookTitle: 'Book A',
+            startTime: baseTime + 150_000,
+            endTime: baseTime + 180_000,
+            startWordIndex: 450,
+            endWordIndex: 600,
+            wordsRead: 150,
+            durationSeconds: 30,
+            type: 'spotlight' as const,
+        };
+
+        let agg = mergeSessionIntoAggregates([], first);
+        agg = mergeSessionIntoAggregates(agg, second);
+        agg = mergeSessionIntoAggregates(agg, differentMode);
+
+        expect(agg).toHaveLength(2);
+        const traceAgg = agg.find(s => s.type === 'trace')!;
+        expect(traceAgg.wordsRead).toBe(450);
+        expect(traceAgg.durationSeconds).toBe(90);
+        expect(traceAgg.startWordIndex).toBe(0);
+        expect(traceAgg.endWordIndex).toBe(450);
+
+        const spotAgg = agg.find(s => s.type === 'spotlight')!;
+        expect(spotAgg.wordsRead).toBe(150);
+        expect(spotAgg.durationSeconds).toBe(30);
     });
 });

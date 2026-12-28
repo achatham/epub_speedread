@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FirestoreStorage, SessionType } from '../utils/storage';
 import { calculateRsvpMultiplier } from '../utils/text-processing';
+import { mergeSessionIntoAggregates } from '../utils/stats';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -138,7 +139,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
 
             // Only save if duration > 5 seconds
             if (durationMs > 5000 && wordsReadInSessionRef.current > 0) {
-                storageProvider.logReadingSession({
+                const sessionPayload = {
                     bookId: sessionBookIdRef.current,
                     bookTitle: sessionBookTitleRef.current,
                     startTime: sessionStartTimeRef.current,
@@ -148,10 +149,10 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                     endWordIndex: lastRsvpIndexRef.current,
                     wordsRead: wordsReadInSessionRef.current,
                     type: sessionType
-                })
+                };
+                setSessions(prev => mergeSessionIntoAggregates(prev, sessionPayload));
+                storageProvider.logReadingSession(sessionPayload)
                     .then(async () => {
-                        setSessions(await storageProvider.aggregateSessions());
-
                         const idToUpdate = sessionBookIdRef.current;
                         const bookRecord = idToUpdate ? library.find(b => b.id === idToUpdate) : undefined;
                         if (bookRecord && idToUpdate) {
@@ -275,7 +276,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
 - Words: ${wordsRead}`);
 
                 const savedBookId = paginatedBookIdRef.current;
-                storageProvider.logReadingSession({
+                const sessionPayload = {
                     bookId: savedBookId,
                     bookTitle: paginatedBookTitleRef.current,
                     // Real start of the reading stretch, not now-minus-duration:
@@ -288,9 +289,9 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                     endWordIndex: lastPaginatedIndexRef.current,
                     wordsRead: wordsRead,
                     type: loggedType
-                }).then(async () => {
-                    setSessions(await storageProvider.aggregateSessions());
-                    
+                };
+                setSessions(prev => mergeSessionIntoAggregates(prev, sessionPayload));
+                storageProvider.logReadingSession(sessionPayload).then(async () => {
                     const bookRecord = library.find(b => b.id === savedBookId);
                     if (bookRecord) {
                         const cumulativeWords = (bookRecord.progress.cumulativeWordsRead || 0) + wordsRead;
@@ -391,9 +392,9 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                 // Sanity check: if they jump more than 2000 words (approx 6-7 pages), it's probably a seek, not a page turn
                 if (delta < 2000) {
                     paginatedWordsReadRef.current += delta;
-                    // In Trace mode, avoid logging a Firestore write on every single
-                    // line/word step: wait until at least ~100 words or 60s of active movement.
-                    if (loggedType === 'paginated' || paginatedWordsReadRef.current >= 100) {
+                    // In Trace mode, batch writes to ~300 words (~1 page) or 60s
+                    // of active movement instead of flushing every few seconds.
+                    if (loggedType === 'paginated' || paginatedWordsReadRef.current >= 300) {
                         didTurnPage = true;
                     }
                 }
@@ -417,7 +418,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
 - Words: ${wordsRead}`);
                 
                 const savedBookId = paginatedBookIdRef.current;
-                storageProvider.logReadingSession({
+                const sessionPayload = {
                     bookId: savedBookId,
                     bookTitle: paginatedBookTitleRef.current,
                     startTime: paginatedWindowStartTimeRef.current ?? (Date.now() - durationMs),
@@ -427,9 +428,9 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                     endWordIndex: lastPaginatedIndexRef.current,
                     wordsRead: wordsRead,
                     type: loggedType
-                }).then(async () => {
-                    setSessions(await storageProvider.aggregateSessions());
-
+                };
+                setSessions(prev => mergeSessionIntoAggregates(prev, sessionPayload));
+                storageProvider.logReadingSession(sessionPayload).then(async () => {
                     const bookRecord = library.find(b => b.id === savedBookId);
                     if (bookRecord) {
                         const cumulativeWords = (bookRecord.progress.cumulativeWordsRead || 0) + wordsRead;
