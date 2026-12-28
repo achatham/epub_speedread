@@ -119,6 +119,7 @@ export function PaginatedReaderView({
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
   const [wordRects, setWordRects] = useState<Map<number, WordRect>>(() => new Map());
   const pacerPillRef = useRef<HTMLDivElement>(null);
+  const pacerPillLayerRef = useRef<HTMLDivElement>(null);
   const prevPillTopRef = useRef<number | null>(null);
   const activeDomNodesRef = useRef<Element[]>([]);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
@@ -352,14 +353,22 @@ export function PaginatedReaderView({
 
   // Glide the single GPU-composited pill smoothly across words on the same line,
   // and snap cleanly (no diagonal streak) when wrapping to a new visual line.
+  // Vertical Center Scroll offset is applied on the outer pacerPillLayerRef so
+  // the pill stays pixel-locked to the text while it scrolls.
   useLayoutEffect(() => {
     const el = pacerPillRef.current;
     if (!el || !activePillRect) {
       prevPillTopRef.current = null;
       return;
     }
+    if (isCenterScrollMode) {
+      const isGeometryCurrent = currentIndex >= activePillRect.start && currentIndex <= activePillRect.end;
+      if (isMeasuring || !isGeometryCurrent) {
+        return;
+      }
+    }
     const x = Math.max(0, activePillRect.left - 3);
-    const y = activePillRect.top - 2 + centerScrollOffsetY;
+    const y = activePillRect.top - 2;
     const w = Math.max(8, activePillRect.right - activePillRect.left + 6);
     const h = Math.max(16, activePillRect.bottom - activePillRect.top + 4);
     const sameLine = prevPillTopRef.current !== null && Math.abs(activePillRect.top - prevPillTopRef.current) <= 8;
@@ -371,7 +380,7 @@ export function PaginatedReaderView({
     el.style.width = `${w}px`;
     el.style.height = `${h}px`;
     prevPillTopRef.current = activePillRect.top;
-  }, [activePillRect, centerScrollOffsetY]);
+  }, [activePillRect, isCenterScrollMode, isMeasuring, currentIndex]);
 
   // Sync data-active-word / data-active-phrase attributes in O(1) on just the
   // 1–3 active spans so moving word-by-word never re-renders the whole page.
@@ -524,6 +533,11 @@ export function PaginatedReaderView({
     if (after && scrollAfterEnd > scrollAfterStart && lastVisualLineBottom > 0) {
       after.style.transition = transition;
       after.style.transform = `translate3d(0, ${Math.round(lastVisualLineBottom + centerScrollOffsetY)}px, 0)`;
+    }
+    const pillLayer = pacerPillLayerRef.current;
+    if (pillLayer) {
+      pillLayer.style.transition = transition;
+      pillLayer.style.transform = `translate3d(0, ${centerScrollOffsetY}px, 0)`;
     }
   }, [
     isCenterScrollMode, isMeasuring, isLineMode, currentIndex, activeLine, activePillRect,
@@ -1194,20 +1208,29 @@ export function PaginatedReaderView({
         )}
 
         {/* GPU-composited gliding highlight pill for Spotlight / Trace Word & Phrase modes.
-            Rendered after innerRef so `querySelector('div')` still finds the page body. */}
+            Rendered after innerRef so `querySelector('div')` still finds the page body.
+            In Center Scroll mode, pacerPillLayerRef receives the exact same transform and
+            transition as innerRef so the pill stays pixel-locked to the active text. */}
         {!isRsvpPlaying && activePillRect && (
           <div
-            ref={pacerPillRef}
-            data-testid="active-pacer-pill"
-            data-pill-start={activePillRect.start}
-            data-pill-end={activePillRect.end}
+            ref={pacerPillLayerRef}
             aria-hidden="true"
-            className={`pointer-events-none absolute top-0 left-0 rounded-sm border-b-2 will-change-transform ${
-              theme === 'bedtime'
-                ? 'bg-amber-600/25 border-amber-500/80'
-                : 'bg-red-500/18 dark:bg-red-500/25 border-red-600/80 dark:border-red-400/85'
-            }`}
-          />
+            className="pointer-events-none absolute inset-0"
+            style={isCenterScrollMode ? { willChange: 'transform' } : undefined}
+          >
+            <div
+              ref={pacerPillRef}
+              data-testid="active-pacer-pill"
+              data-pill-start={activePillRect.start}
+              data-pill-end={activePillRect.end}
+              aria-hidden="true"
+              className={`pointer-events-none absolute top-0 left-0 rounded-sm border-b-2 will-change-transform ${
+                theme === 'bedtime'
+                  ? 'bg-amber-600/25 border-amber-500/80'
+                  : 'bg-red-500/18 dark:bg-red-500/25 border-red-600/80 dark:border-red-400/85'
+              }`}
+            />
+          </div>
         )}
 
         {/* GPU-composited gliding full-line highlight band for Spotlight / Trace Line mode.

@@ -22,6 +22,11 @@ import {
   stopTelemetryCollection,
   type RecordingTelemetry,
 } from '../utils/recording-telemetry';
+import {
+  compressVideo,
+  shouldCompressVideo,
+  supportsClientVideoCompression,
+} from '../utils/video-compress';
 
 interface VideoRecorderModalProps {
   user: User | null | undefined;
@@ -89,6 +94,10 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   const [pending, setPending] = useState<PendingRecording | null>(null);
   const [note, setNote] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const [compressBeforeUpload, setCompressBeforeUpload] = useState(true);
+  const [isCompressing, setIsCompressing] = useState(false);
+  const [compressionProgress, setCompressionProgress] = useState(0);
+  const [compressionSummary, setCompressionSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recordings, setRecordings] = useState<RecordingRecord[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(false);
@@ -101,6 +110,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   const timerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingRecording | null>(null);
+  const compressAbortRef = useRef<AbortController | null>(null);
 
   const isRecording = recordingMode !== 'none';
 
@@ -110,6 +120,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
 
   useEffect(() => {
     return () => {
+      compressAbortRef.current?.abort();
       if (pendingRef.current?.previewUrl) {
         URL.revokeObjectURL(pendingRef.current.previewUrl);
       }
@@ -123,6 +134,8 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
     typeof navigator !== 'undefined' &&
     typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
     typeof MediaRecorder !== 'undefined';
+
+  const supportsCompression = supportsClientVideoCompression();
 
   const loadRecordings = useCallback(async () => {
     if (!storageProvider || !user) return;
@@ -281,11 +294,15 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   };
 
   const handleDiscard = () => {
+    compressAbortRef.current?.abort();
+    compressAbortRef.current = null;
     if (pending?.previewUrl) {
       URL.revokeObjectURL(pending.previewUrl);
     }
     setPending(null);
     setNote('');
+    setCompressionProgress(0);
+    setIsCompressing(false);
     setError(null);
   };
 
@@ -312,12 +329,46 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   const handleUpload = async () => {
     if (!pending || !storageProvider || !user) return;
     setIsUploading(true);
+    setCompressionSummary(null);
     setError(null);
     try {
       let record: RecordingRecord;
       if (pending.blob) {
-        record = await storageProvider.uploadRecording(pending.blob, {
-          mimeType: pending.mimeType,
+        let uploadBlob = pending.blob;
+        let uploadMimeType = pending.mimeType;
+
+        if (compressBeforeUpload && supportsCompression && shouldCompressVideo(pending.blob.size)) {
+          const controller = new AbortController();
+          compressAbortRef.current = controller;
+          setIsCompressing(true);
+          setCompressionProgress(0);
+          try {
+            const result = await compressVideo(pending.blob, {
+              onProgress: (p) => setCompressionProgress(p),
+              signal: controller.signal,
+            });
+            uploadBlob = result.blob;
+            uploadMimeType = result.mimeType;
+            if (result.compressed) {
+              setCompressionSummary(
+                `Compressed ${formatBytes(result.originalBytes)} → ${formatBytes(result.resultBytes)}`
+              );
+            }
+          } catch (compressErr) {
+            const err = compressErr as Error;
+            if (err?.name === 'AbortError') {
+              return;
+            }
+            console.warn('Video compression failed, uploading original:', compressErr);
+            setCompressionSummary('Compression failed — uploaded original video.');
+          } finally {
+            setIsCompressing(false);
+            compressAbortRef.current = null;
+          }
+        }
+
+        record = await storageProvider.uploadRecording(uploadBlob, {
+          mimeType: uploadMimeType,
           durationMs: pending.durationMs,
           note,
           ...(pending.telemetry ? { telemetry: { ...pending.telemetry } } : {}),
@@ -334,6 +385,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
       console.error('Upload failed', err);
       setError(`Upload failed: ${err?.message || 'Unknown error'}`);
     } finally {
+      setIsCompressing(false);
       setIsUploading(false);
     }
   };
@@ -407,6 +459,12 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
           {error && (
             <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-xs">
               {error}
+            </div>
+          )}
+
+          {compressionSummary && (
+            <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs">
+              {compressionSummary}
             </div>
           )}
 
@@ -494,6 +552,36 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                 </div>
               )}
 
+              {pending.blob && supportsCompression && shouldCompressVideo(pending.blob.size) && (
+                <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={compressBeforeUpload}
+                    onChange={(e) => setCompressBeforeUpload(e.target.checked)}
+                    disabled={isUploading}
+                    className="rounded border-zinc-400"
+                  />
+                  <span>
+                    Compress before upload <span className="opacity-60">(max 960px, ~1 Mbps)</span>
+                  </span>
+                </label>
+              )}
+
+              {isCompressing && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] font-mono opacity-80">
+                    <span>Compressing video...</span>
+                    <span>{Math.round(compressionProgress * 100)}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-700 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-500 transition-all duration-150"
+                      style={{ width: `${Math.round(compressionProgress * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <input
                 type="text"
                 value={note}
@@ -516,19 +604,22 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                     className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
                   >
                     {isUploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-                    {isUploading
-                      ? 'Uploading...'
-                      : pending.blob && pending.telemetry
-                        ? 'Upload Video + Telemetry'
-                        : pending.blob
-                          ? 'Upload Video'
-                          : 'Upload Telemetry'}
+                    {isCompressing
+                      ? `Compressing ${Math.round(compressionProgress * 100)}%...`
+                      : isUploading
+                        ? 'Uploading...'
+                        : pending.blob && pending.telemetry
+                          ? 'Upload Video + Telemetry'
+                          : pending.blob
+                            ? 'Upload Video'
+                            : 'Upload Telemetry'}
                   </button>
                 )}
                 {pending.previewUrl && (
                   <button
                     onClick={handleDownloadPendingVideo}
-                    className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    disabled={isUploading}
+                    className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <Download size={13} />
                     Video
@@ -537,7 +628,8 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                 {pending.telemetry && (
                   <button
                     onClick={handleDownloadPendingTelemetry}
-                    className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    disabled={isUploading}
+                    className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <Download size={13} />
                     JSON
@@ -545,10 +637,10 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
                 )}
                 <button
                   onClick={handleDiscard}
-                  disabled={isUploading}
+                  disabled={isUploading && !isCompressing}
                   className="px-3 py-2 text-xs font-medium rounded-lg text-red-600 dark:text-red-400 hover:bg-red-500/10"
                 >
-                  Discard
+                  {isCompressing ? 'Cancel' : 'Discard'}
                 </button>
               </div>
             </div>
