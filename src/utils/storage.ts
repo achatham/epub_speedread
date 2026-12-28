@@ -1,7 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { db as firestore, storage as firebaseStorage } from './firebase';
 import { collection, doc, setDoc, getDocs, deleteDoc, getDoc, updateDoc, runTransaction, writeBatch, query, where, orderBy, getDocFromCache, getDocsFromCache } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
+import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from 'firebase/storage';
 import { buildAggregatedSessions, getAggregationPlan, isImplausiblySlowSession, getSessionWordsRead, mergeSessionIntoAggregates } from './stats';
 import type { RemoteProgress } from './progress';
 
@@ -82,6 +82,7 @@ export interface BookRecord {
   };
   storage: {
     cloudUrl?: string;
+    storagePath?: string;
     localFile?: File | Blob; // Not stored in Firestore, attached at runtime
   };
 }
@@ -408,9 +409,18 @@ export class FirestoreStorage {
 
     // 1. Upload to Firebase Storage
     if (firebaseStorage) {
-        const storageRef = ref(firebaseStorage, `users/${this.userId}/books/${id}.${extension}`);
-        await uploadBytes(storageRef, file);
-        const cloudUrl = await getDownloadURL(storageRef);
+        const storagePath = `users/${this.userId}/books/${id}.${extension}`;
+        const storageRef = ref(firebaseStorage, storagePath);
+        try {
+          await uploadBytes(storageRef, file);
+        } catch (err: any) {
+          if (err?.code === 'storage/unauthorized') {
+            throw new Error(
+              'Upload blocked: file may exceed the size limit (50 MB) or your storage quota (100 MB default). Delete unused books to free space.'
+            );
+          }
+          throw err;
+        }
 
         // 2. Create Firestore Metadata
         const bookMeta: BookRecord = {
@@ -421,7 +431,7 @@ export class FirestoreStorage {
               wpm: 300
             },
             analysis: {},
-            storage: { cloudUrl }
+            storage: { storagePath }
         };
         // Remove localFile before sending to Firestore
         delete (bookMeta.storage as any).localFile;
@@ -579,14 +589,27 @@ export class FirestoreStorage {
 
       // 2. Get File (Cache -> Cloud)
       let file = await this.fileCache.getFile(id);
-      if (!file && book.storage.cloudUrl) {
+      if (!file && (book.storage.storagePath || book.storage.cloudUrl)) {
           console.log(`[Storage] Downloading ${book.meta.title} from cloud...`);
-          const response = await fetch(book.storage.cloudUrl);
-          const blob = await response.blob();
           const extension = book.meta.extension || 'epub';
           const mimeType = extension === 'pdf' ? 'application/pdf' : 'application/epub+zip';
-          file = new File([blob], `${book.meta.title}.${extension}`, { type: mimeType });
-          await this.fileCache.saveFile(id, file);
+          let blob: Blob | undefined;
+          if (firebaseStorage) {
+            const storagePath = book.storage.storagePath || `users/${this.userId}/books/${id}.${extension}`;
+            try {
+              blob = await getBlob(ref(firebaseStorage, storagePath));
+            } catch (err) {
+              if (!book.storage.cloudUrl) throw err;
+            }
+          }
+          if (!blob && book.storage.cloudUrl) {
+            const response = await fetch(book.storage.cloudUrl);
+            blob = await response.blob();
+          }
+          if (blob) {
+            file = new File([blob], `${book.meta.title}.${extension}`, { type: mimeType });
+            await this.fileCache.saveFile(id, file);
+          }
       }
       book.storage.localFile = file;
       return book;

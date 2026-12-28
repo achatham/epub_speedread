@@ -33,11 +33,13 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.importBook = exports.exportHistory = void 0;
+exports.onUserStorageObjectDeleted = exports.onUserStorageObjectFinalized = exports.importBook = exports.exportHistory = void 0;
 const https_1 = require("firebase-functions/v2/https");
+const storage_1 = require("firebase-functions/v2/storage");
 const admin = __importStar(require("firebase-admin"));
 const crypto = __importStar(require("node:crypto"));
 const history_1 = require("./history");
+const quota_1 = require("./quota");
 admin.initializeApp();
 /** Hard ceiling on session documents read per request; oldest are dropped. */
 const MAX_RAW_DOCS = 20000;
@@ -218,7 +220,7 @@ exports.exportHistory = (0, https_1.onRequest)({ cors: true, maxInstances: 10 },
         }
         const userData = userDoc.data() || {};
         const apiSyncToken = userData.apiSyncToken;
-        if (!apiSyncToken || apiSyncToken !== token) {
+        if (typeof apiSyncToken !== "string" || !(0, quota_1.tokensEqual)(apiSyncToken, token)) {
             res.status(401).json({ error: "Unauthorized" });
             return;
         }
@@ -451,6 +453,17 @@ function medianOf(values) {
     return sorted.length % 2 === 0 ? Math.round((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
 }
 const STORAGE_BUCKET = "epub-speed-reader-82342.firebasestorage.app";
+async function getUserEmailInfo(uid) {
+    try {
+        if (typeof admin.auth !== "function")
+            return {};
+        const record = await admin.auth().getUser(uid);
+        return { email: record.email, emailVerified: record.emailVerified };
+    }
+    catch (_a) {
+        return {};
+    }
+}
 exports.importBook = (0, https_1.onRequest)({ cors: true, maxInstances: 5, memory: "512MiB" }, async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -481,13 +494,13 @@ exports.importBook = (0, https_1.onRequest)({ cors: true, maxInstances: 5, memor
         res.status(400).json({ error: "Missing title" });
         return;
     }
+    if (title.length > quota_1.MAX_TITLE_LENGTH) {
+        res.status(400).json({ error: `Title exceeds maximum length (${quota_1.MAX_TITLE_LENGTH} characters)` });
+        return;
+    }
     const rawExt = (firstQueryValue(req.query.extension) || "epub").toLowerCase().replace(/[^a-z0-9]/g, "");
     const extension = rawExt || "epub";
     const body = req.rawBody;
-    if (!body || body.length === 0) {
-        res.status(400).json({ error: "Empty file body" });
-        return;
-    }
     try {
         const db = admin.firestore();
         const userDoc = await db.collection("users").doc(uid).get();
@@ -496,38 +509,131 @@ exports.importBook = (0, https_1.onRequest)({ cors: true, maxInstances: 5, memor
             return;
         }
         const userData = userDoc.data() || {};
-        if (!userData.apiSyncToken || userData.apiSyncToken !== token) {
+        if (typeof userData.apiSyncToken !== "string" || !(0, quota_1.tokensEqual)(userData.apiSyncToken, token)) {
             res.status(401).json({ error: "Unauthorized" });
+            return;
+        }
+        const [{ email, emailVerified }, quotaDoc] = await Promise.all([
+            getUserEmailInfo(uid),
+            db.collection("users").doc(uid).collection("quota").doc("usage").get(),
+        ]);
+        const quotaData = quotaDoc.exists ? quotaDoc.data() || {} : {};
+        const usedBytes = typeof quotaData.usedBytes === "number" && Number.isFinite(quotaData.usedBytes)
+            ? Math.max(0, quotaData.usedBytes)
+            : 0;
+        const limitBytes = (0, quota_1.resolveQuotaLimitBytes)(email, emailVerified, quotaData.limitBytes);
+        const maxBookBytes = (0, quota_1.resolveMaxBookBytes)(email, emailVerified, limitBytes);
+        const validation = (0, quota_1.validateBookUpload)(extension, body, maxBookBytes);
+        if (!validation.ok) {
+            res.status(validation.status).json({ error: validation.error });
+            return;
+        }
+        if (usedBytes + body.length > limitBytes) {
+            res.status(413).json({
+                error: "Storage quota exceeded",
+                usedBytes,
+                limitBytes,
+            });
             return;
         }
         const id = crypto.randomUUID();
         const now = Date.now();
-        const downloadToken = crypto.randomUUID();
         const objectPath = `users/${uid}/books/${id}.${extension}`;
         const bucket = admin.storage().bucket(STORAGE_BUCKET);
         await bucket.file(objectPath).save(body, {
             resumable: false,
             metadata: {
-                contentType: extension === "epub" ? "application/epub+zip" : "application/octet-stream",
-                metadata: {
-                    firebaseStorageDownloadTokens: downloadToken,
-                },
+                contentType: validation.contentType,
             },
         });
-        const cloudUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(objectPath)}?alt=media&token=${downloadToken}`;
         await db.collection("users").doc(uid).collection("books").doc(id).set({
             id,
             meta: { title, addedAt: now, extension },
             progress: { wordIndex: 0, lastReadAt: now },
             settings: { wpm: 300 },
             analysis: {},
-            storage: { cloudUrl },
+            storage: { storagePath: objectPath },
         });
-        res.status(200).json({ ok: true, id, title, cloudUrl });
+        res.status(200).json({ ok: true, id, title, storagePath: objectPath });
     }
     catch (error) {
         console.error("Error importing book:", error);
         res.status(500).json({ error: "Internal server error" });
     }
+});
+/**
+ * Tracks cumulative per-user Storage usage under `users/{uid}/quota/usage`.
+ * Always increments `usedBytes` first; if the new total exceeds the user's
+ * quota (e.g., from concurrent uploads racing past storage.rules), deletes the
+ * object immediately (whose deletion event then decrements `usedBytes` back).
+ */
+exports.onUserStorageObjectFinalized = (0, storage_1.onObjectFinalized)({ bucket: STORAGE_BUCKET, maxInstances: 10 }, async (event) => {
+    const objectPath = event.data.name;
+    const uid = (0, quota_1.parseUserIdFromStoragePath)(objectPath);
+    if (!uid || !objectPath)
+        return;
+    const size = Number(event.data.size || 0);
+    if (!Number.isFinite(size) || size < 0)
+        return;
+    const db = admin.firestore();
+    const quotaRef = db.collection("users").doc(uid).collection("quota").doc("usage");
+    const { email, emailVerified } = await getUserEmailInfo(uid);
+    const exceeded = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(quotaRef);
+        const data = snap.exists ? snap.data() || {} : {};
+        const prevUsed = typeof data.usedBytes === "number" && Number.isFinite(data.usedBytes)
+            ? Math.max(0, data.usedBytes)
+            : 0;
+        const prevCount = typeof data.fileCount === "number" && Number.isFinite(data.fileCount)
+            ? Math.max(0, data.fileCount)
+            : 0;
+        const limitBytes = (0, quota_1.resolveQuotaLimitBytes)(email, emailVerified, data.limitBytes);
+        const nextUsed = prevUsed + size;
+        tx.set(quotaRef, {
+            usedBytes: nextUsed,
+            fileCount: prevCount + 1,
+            limitBytes,
+            updatedAt: Date.now(),
+        }, { merge: true });
+        return nextUsed > limitBytes;
+    });
+    if (exceeded) {
+        console.warn(`User ${uid} exceeded storage quota on ${objectPath} (${size} bytes); deleting object.`);
+        await admin.storage().bucket(event.data.bucket || STORAGE_BUCKET).file(objectPath).delete({
+            ignoreNotFound: true,
+        });
+    }
+});
+/**
+ * Decrements per-user Storage usage when an object under `users/{uid}/...` is
+ * deleted (either by the user or by `onUserStorageObjectFinalized` on quota breach).
+ */
+exports.onUserStorageObjectDeleted = (0, storage_1.onObjectDeleted)({ bucket: STORAGE_BUCKET, maxInstances: 10 }, async (event) => {
+    const objectPath = event.data.name;
+    const uid = (0, quota_1.parseUserIdFromStoragePath)(objectPath);
+    if (!uid || !objectPath)
+        return;
+    const size = Number(event.data.size || 0);
+    if (!Number.isFinite(size) || size < 0)
+        return;
+    const db = admin.firestore();
+    const quotaRef = db.collection("users").doc(uid).collection("quota").doc("usage");
+    await db.runTransaction(async (tx) => {
+        const snap = await tx.get(quotaRef);
+        if (!snap.exists)
+            return;
+        const data = snap.data() || {};
+        const prevUsed = typeof data.usedBytes === "number" && Number.isFinite(data.usedBytes)
+            ? Math.max(0, data.usedBytes)
+            : 0;
+        const prevCount = typeof data.fileCount === "number" && Number.isFinite(data.fileCount)
+            ? Math.max(0, data.fileCount)
+            : 0;
+        tx.set(quotaRef, {
+            usedBytes: Math.max(0, prevUsed - size),
+            fileCount: Math.max(0, prevCount - 1),
+            updatedAt: Date.now(),
+        }, { merge: true });
+    });
 });
 //# sourceMappingURL=index.js.map

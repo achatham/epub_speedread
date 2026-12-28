@@ -7,36 +7,70 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 type Handler = (req: any, res: any) => Promise<void> | void;
+type StorageHandler = (event: any) => Promise<void> | void;
 
 let handler: Handler;
+let importHandler: Handler;
+let finalizeHandler: StorageHandler;
+let deleteHandler: StorageHandler;
 
 vi.mock('firebase-functions/v2/https', () => ({
   onRequest: (_opts: unknown, fn: Handler) => fn,
 }));
 
+vi.mock('firebase-functions/v2/storage', () => ({
+  onObjectFinalized: (_opts: unknown, fn: StorageHandler) => fn,
+  onObjectDeleted: (_opts: unknown, fn: StorageHandler) => fn,
+}));
+
 const store: {
   user: Record<string, unknown> | null;
+  authUser: { email?: string; emailVerified?: boolean };
+  quota: Record<string, unknown> | null;
   sessions: Record<string, unknown>[];
   books: Record<string, Record<string, unknown>>;
-} = { user: null, sessions: [], books: {} };
+  savedFiles: Record<string, Buffer>;
+  deletedFiles: string[];
+} = {
+  user: null,
+  authUser: { email: 'reader@example.com', emailVerified: true },
+  quota: null,
+  sessions: [],
+  books: {},
+  savedFiles: {},
+  deletedFiles: [],
+};
 
 vi.mock('firebase-admin', () => {
+  const makeDocRef = (path: string[], id: string) => ({
+    path: [...path, id].join('/'),
+    get: async () => {
+      if (path.join('/').endsWith('books')) {
+        const data = store.books[id];
+        return { exists: !!data, id, data: () => data };
+      }
+      if (path.join('/').endsWith('quota')) {
+        return { exists: !!store.quota, id, data: () => store.quota };
+      }
+      return { exists: !!store.user, id, data: () => store.user };
+    },
+    set: async (data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+      if (path.join('/').endsWith('books')) {
+        store.books[id] = opts?.merge ? { ...(store.books[id] || {}), ...data } : data;
+      } else if (path.join('/').endsWith('quota')) {
+        store.quota = opts?.merge ? { ...(store.quota || {}), ...data } : data;
+      }
+    },
+    collection: (name: string) => collection([...path, id, name]),
+  });
+
   const collection = (path: string[]) => {
     const filters: { field: string; op: string; value: number }[] = [];
     let direction: 'asc' | 'desc' = 'asc';
     let max = Infinity;
 
     const api: any = {
-      doc: (id: string) => ({
-        get: async () => {
-          if (path.join('/').endsWith('books')) {
-            const data = store.books[id];
-            return { exists: !!data, id, data: () => data };
-          }
-          return { exists: !!store.user, id, data: () => store.user };
-        },
-        collection: (name: string) => collection([...path, id, name]),
-      }),
+      doc: (id: string) => makeDocRef(path, id),
       where: (field: string, op: string, value: number) => {
         filters.push({ field, op, value });
         return api;
@@ -71,7 +105,33 @@ vi.mock('firebase-admin', () => {
 
   return {
     initializeApp: vi.fn(),
-    firestore: () => ({ collection: (name: string) => collection([name]) }),
+    auth: () => ({
+      getUser: async () => store.authUser,
+    }),
+    storage: () => ({
+      bucket: () => ({
+        name: 'epub-speed-reader-82342.firebasestorage.app',
+        file: (objectPath: string) => ({
+          save: async (buf: Buffer) => {
+            store.savedFiles[objectPath] = buf;
+          },
+          delete: async () => {
+            store.deletedFiles.push(objectPath);
+            delete store.savedFiles[objectPath];
+          },
+        }),
+      }),
+    }),
+    firestore: () => ({
+      collection: (name: string) => collection([name]),
+      runTransaction: async (fn: (tx: any) => Promise<unknown>) => {
+        const tx = {
+          get: (ref: any) => ref.get(),
+          set: (ref: any, data: Record<string, unknown>, opts?: { merge?: boolean }) => ref.set(data, opts),
+        };
+        return fn(tx);
+      },
+    }),
   };
 });
 
@@ -129,14 +189,22 @@ async function callExport(query: Record<string, string>) {
 beforeEach(async () => {
   vi.resetModules();
   store.user = { apiSyncToken: TOKEN };
+  store.authUser = { email: 'reader@example.com', emailVerified: true };
+  store.quota = null;
   store.sessions = [];
+  store.savedFiles = {};
+  store.deletedFiles = [];
   store.books = {
     'book-1': {
       meta: { title: 'The Westing Game', totalWords: 100_000 },
       progress: { wordIndex: 40_000, furthestWordIndex: 50_000, lastReadAt: DAY2_EVENING, cumulativeDurationSeconds: 9_000 },
     },
   };
-  handler = (await import('./index')).exportHistory as unknown as Handler;
+  const mod = await import('./index');
+  handler = mod.exportHistory as unknown as Handler;
+  importHandler = mod.importBook as unknown as Handler;
+  finalizeHandler = mod.onUserStorageObjectFinalized as unknown as StorageHandler;
+  deleteHandler = mod.onUserStorageObjectDeleted as unknown as StorageHandler;
 });
 
 describe('auth and validation', () => {
@@ -357,5 +425,103 @@ describe('modality mixing', () => {
     expect(sitting.byModality.paginated.durationSeconds).toBe(600);
     expect(sitting.byModality.rsvp.wordsRead).toBe(1500);
     expect(res.body.summary.modalities.sort()).toEqual(['paginated', 'rsvp']);
+  });
+});
+
+describe('importBook validation and quotas', () => {
+  const VALID_EPUB = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+
+  async function callImport(opts: {
+    query?: Record<string, string>;
+    body?: Buffer;
+    authHeader?: string;
+  }) {
+    const res = makeRes();
+    await importHandler(
+      {
+        method: 'POST',
+        query: opts.query ?? {},
+        rawBody: opts.body,
+        get: (header: string) => (header.toLowerCase() === 'authorization' ? opts.authHeader ?? '' : ''),
+      },
+      res,
+    );
+    return res;
+  }
+
+  it('rejects unsupported extensions and invalid magic bytes', async () => {
+    const badExt = await callImport({
+      query: { token: TOKEN, title: 'Movie', extension: 'mp4' },
+      body: VALID_EPUB,
+    });
+    expect(badExt.statusCode).toBe(400);
+
+    const badMagic = await callImport({
+      query: { token: TOKEN, title: 'Fake EPUB', extension: 'epub' },
+      body: Buffer.from('not-a-zip-file'),
+    });
+    expect(badMagic.statusCode).toBe(400);
+  });
+
+  it('enforces the 100 MiB default quota and allows 1 GiB for chatham@gmail.com', async () => {
+    store.quota = { usedBytes: 100 * 1024 * 1024 - 2, fileCount: 5 };
+    const blocked = await callImport({
+      query: { token: TOKEN, title: 'Over Quota', extension: 'epub' },
+      body: VALID_EPUB,
+    });
+    expect(blocked.statusCode).toBe(413);
+    expect(blocked.body.error).toBe('Storage quota exceeded');
+
+    // Listed account gets 1 GiB limit.
+    store.authUser = { email: 'chatham@gmail.com', emailVerified: true };
+    const allowed = await callImport({
+      query: { token: TOKEN, title: 'Listed Account Book', extension: 'epub' },
+      body: VALID_EPUB,
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.body.ok).toBe(true);
+    expect(allowed.body.storagePath).toMatch(/^users\/user\/books\/.+\.epub$/);
+    expect(allowed.body.cloudUrl).toBeUndefined();
+  });
+});
+
+describe('storage quota triggers', () => {
+  it('increments usage on finalize and deletes objects that race past quota', async () => {
+    await finalizeHandler({
+      data: { name: `users/${UID}/books/a.epub`, size: String(60 * 1024 * 1024) },
+    });
+    expect(store.quota).toMatchObject({
+      usedBytes: 60 * 1024 * 1024,
+      fileCount: 1,
+      limitBytes: 100 * 1024 * 1024,
+    });
+    expect(store.deletedFiles).toEqual([]);
+
+    // Second upload pushes over 100 MiB -> deleted immediately.
+    await finalizeHandler({
+      data: { name: `users/${UID}/books/b.epub`, size: String(50 * 1024 * 1024) },
+    });
+    expect(store.deletedFiles).toEqual([`users/${UID}/books/b.epub`]);
+
+    // Deletion event brings usedBytes back to 60 MiB.
+    await deleteHandler({
+      data: { name: `users/${UID}/books/b.epub`, size: String(50 * 1024 * 1024) },
+    });
+    expect(store.quota).toMatchObject({
+      usedBytes: 60 * 1024 * 1024,
+      fileCount: 1,
+    });
+  });
+
+  it('grants 1 GiB limit to verified chatham@gmail.com in storage triggers', async () => {
+    store.authUser = { email: 'chatham@gmail.com', emailVerified: true };
+    await finalizeHandler({
+      data: { name: `users/${UID}/books/big.pdf`, size: String(200 * 1024 * 1024) },
+    });
+    expect(store.deletedFiles).toEqual([]);
+    expect(store.quota).toMatchObject({
+      usedBytes: 200 * 1024 * 1024,
+      limitBytes: 1024 * 1024 * 1024,
+    });
   });
 });

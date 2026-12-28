@@ -1,17 +1,110 @@
 rules_version = '2';
 
+// Storage quotas:
+// - Default user quota: 100 MiB (104,857,600 bytes) total across all user files.
+// - Listed accounts (chatham@gmail.com, verified email): 1 GiB (1,073,741,824 bytes).
+// - Per-user server-side overrides can also be set on Firestore doc
+//   `users/{uid}/quota/usage` (`limitBytes` field).
+// - Cloud Functions (`onUserStorageObjectFinalized` / `onUserStorageObjectDeleted`)
+//   maintain `usedBytes` and delete any concurrent upload that races past the limit.
+
 service firebase.storage {
   match /b/{bucket}/o {
-    match /users/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
-    // Allow anyone to read public epubs and other public data
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isListedAccount() {
+      return isAuthenticated()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'chatham@gmail.com';
+    }
+
+    function defaultQuotaBytes() {
+      return isListedAccount() ? 1073741824 : 104857600;
+    }
+
+    function maxBookSizeBytes() {
+      return isListedAccount() ? 104857600 : 52428800;
+    }
+
+    function maxRecordingSizeBytes() {
+      return isListedAccount() ? 104857600 : 52428800;
+    }
+
+    function quotaDocPath(userId) {
+      return /databases/(default)/documents/users/$(userId)/quota/usage;
+    }
+
+    function withinExistingQuota(quotaData, incomingBytes) {
+      return (quotaData.get('usedBytes', 0) + incomingBytes)
+        <= quotaData.get('limitBytes', defaultQuotaBytes());
+    }
+
+    function withinQuota(userId, incomingBytes) {
+      return incomingBytes > 0
+        && (
+          !firestore.exists(quotaDocPath(userId))
+            ? incomingBytes <= defaultQuotaBytes()
+            : withinExistingQuota(firestore.get(quotaDocPath(userId)).data, incomingBytes)
+        );
+    }
+
+    // User book files (.epub and .pdf only; immutable once created, delete allowed)
+    match /users/{userId}/books/{fileName} {
+      allow read, delete: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && fileName.matches('^[^/]+[.](epub|pdf)$')
+        && request.resource.size > 0
+        && request.resource.size <= maxBookSizeBytes()
+        && withinQuota(userId, request.resource.size);
+      allow update: if false;
+    }
+
+    // AI-generated book illustrations (.png only, <= 5 MiB)
+    match /users/{userId}/books/{bookId}/illustrations/{fileName} {
+      allow read, delete: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && fileName.matches('^[^/]+[.]png$')
+        && request.resource.contentType == 'image/png'
+        && request.resource.size > 0
+        && request.resource.size <= 5242880
+        && withinQuota(userId, request.resource.size);
+      allow update: if false;
+    }
+
+    // Stutter/telemetry recordings (video or -telemetry.json only)
+    match /users/{userId}/recordings/{fileName} {
+      allow read, delete: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && withinQuota(userId, request.resource.size)
+        && (
+          (
+            fileName.matches('^[^/]+[.](webm|mp4|mov|mkv|ogv|avi|3gp)$')
+            && request.resource.contentType.matches('^video/.*')
+            && request.resource.size <= maxRecordingSizeBytes()
+          )
+          || (
+            fileName.matches('^[^/]+-telemetry[.]json$')
+            && request.resource.contentType == 'application/json'
+            && request.resource.size <= 5242880
+          )
+        );
+      allow update: if false;
+    }
+
+    // Public read-only sample books/assets (no client writes)
     match /epubs/{allPaths=**} {
       allow read: if true;
+      allow write: if false;
     }
     match /public/{allPaths=**} {
       allow read: if true;
+      allow write: if false;
     }
   }
 }

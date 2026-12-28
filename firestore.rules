@@ -1,9 +1,391 @@
 rules_version = '2';
 
+// Assumed Data Model:
+// - Collection `users/{userId}`: UserSettings doc
+//   fields: geminiApiKey (optional string <= 512), syncApiKey (optional bool),
+//   theme (optional string <= 64), fontFamily (optional string <= 128),
+//   ttsSpeed (optional number), autoLandscape (optional bool),
+//   rsvp (optional map <= 20 keys), onboardingCompleted (optional bool),
+//   readingMode (optional string <= 32), pacerUnit (optional string <= 32),
+//   progressUnit (optional string <= 32), lastBookId (optional string <= 128 or null),
+//   lastUpdated (optional number), lastAggregationTime (optional number),
+//   apiSyncToken (optional string <= 256)
+// - Subcollection `users/{userId}/quota/{quotaDoc}`: server-managed storage quota
+//   fields: usedBytes (number), fileCount (number), limitBytes (number), updatedAt (number)
+// - Subcollection `users/{userId}/books/{bookId}`: BookRecord
+//   fields: id (string == bookId, immutable, <= 128), archived (optional bool),
+//   meta (map: title <= 300, addedAt number, optional totalWords/extension/dateFinished),
+//   progress (map: wordIndex, lastReadAt, optional furthestWordIndex/cumulative*),
+//   settings (map: wpm, optional vanityWpmRatio),
+//   analysis (map: optional realEndQuote <= 2000, realEndIndex),
+//   storage (map: optional cloudUrl <= 2048, storagePath <= 512)
+// - Subcollection `users/{userId}/books/{bookId}/illustrations/{illustrationId}`: IllustrationRecord
+//   fields: id (string == illustrationId, immutable), prompt (string <= 2000),
+//   url (string <= 2048), createdAt (number, immutable), wordIndex (number)
+// - Subcollection `users/{userId}/sessions/{sessionId}`: ReadingSession
+//   fields: id (string <= 256, immutable), bookId (string <= 128, immutable),
+//   bookTitle (string <= 300), startTime (number, immutable), endTime (number),
+//   startWordIndex (number), endWordIndex (number), wordsRead (number),
+//   durationSeconds (number), type (enum string)
+// - Subcollection `users/{userId}/aggregatedSessions/{sessionId}`: ReadingSession
+//   fields: same as ReadingSession (id and bookId immutable)
+// - Subcollection `users/{userId}/recordings/{recordingId}`: RecordingRecord
+//   fields: id (string == recordingId, immutable), createdAt (number, immutable),
+//   optional url/storagePath/mimeType/sizeBytes/durationMs/note/telemetryUrl/
+//   telemetryStoragePath/telemetrySummary
+// - Subcollection `users/{userId}/debugTimings/{timingId}`: StartupTimingEntry (append-only)
+//   fields: event (string <= 100), durationMs (number), timestamp (number),
+//   buildId (string <= 100), userAgent (string <= 200), optional network (map <= 10),
+//   meta (map <= 20)
+//
+// Access Matrix:
+// - `users/{userId}` -> get/list/create/update/delete: owner only (validated)
+// - `users/{userId}/quota/{quotaDoc}` -> get/list: owner only; create/update/delete: server only (denied to clients)
+// - `users/{userId}/books/{bookId}` -> get/list/create/update/delete: owner only (validated, id immutable)
+// - `users/{userId}/books/{bookId}/illustrations/{id}` -> get/list/create/update/delete: owner only (validated)
+// - `users/{userId}/sessions/{sessionId}` -> get/list/create/update/delete: owner only (validated)
+// - `users/{userId}/aggregatedSessions/{sessionId}` -> get/list/create/update/delete: owner only (validated)
+// - `users/{userId}/recordings/{recordingId}` -> get/list/create/update/delete: owner only (validated)
+// - `users/{userId}/debugTimings/{timingId}` -> get/list/create/delete: owner only (validated); update: denied
+// - All other paths -> denied by default
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNullableString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] is number;
+    }
+
+    function isOptionalNullableNumber(data, key) {
+      return !(key in data) || data[key] == null || data[key] is number;
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isValidRsvpSettings(rsvp) {
+      return rsvp is map
+        && rsvp.keys().hasOnly([
+          'periodMultiplier',
+          'commaMultiplier',
+          'paragraphMultiplier',
+          'longWordMultiplier',
+          'tooWideMultiplier',
+          'chapterBreakDelay',
+          'orientationDelay',
+          'vanityWpmRatio',
+          'wpmRampDuration',
+          'previewWordCount'
+        ])
+        && isOptionalNumber(rsvp, 'periodMultiplier')
+        && isOptionalNumber(rsvp, 'commaMultiplier')
+        && isOptionalNumber(rsvp, 'paragraphMultiplier')
+        && isOptionalNumber(rsvp, 'longWordMultiplier')
+        && isOptionalNumber(rsvp, 'tooWideMultiplier')
+        && isOptionalNumber(rsvp, 'chapterBreakDelay')
+        && isOptionalNumber(rsvp, 'orientationDelay')
+        && isOptionalNumber(rsvp, 'vanityWpmRatio')
+        && isOptionalNumber(rsvp, 'wpmRampDuration')
+        && isOptionalNumber(rsvp, 'previewWordCount');
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasOnly([
+        'geminiApiKey',
+        'syncApiKey',
+        'theme',
+        'fontFamily',
+        'ttsSpeed',
+        'autoLandscape',
+        'rsvp',
+        'onboardingCompleted',
+        'readingMode',
+        'pacerUnit',
+        'progressUnit',
+        'lastBookId',
+        'lastUpdated',
+        'lastAggregationTime',
+        'apiSyncToken'
+      ])
+        && isOptionalString(data, 'geminiApiKey', 512)
+        && isOptionalBool(data, 'syncApiKey')
+        && isOptionalString(data, 'theme', 64)
+        && isOptionalString(data, 'fontFamily', 128)
+        && isOptionalNumber(data, 'ttsSpeed')
+        && isOptionalBool(data, 'autoLandscape')
+        && (!('rsvp' in data) || isValidRsvpSettings(data.rsvp))
+        && isOptionalBool(data, 'onboardingCompleted')
+        && (!('readingMode' in data) || (data.readingMode is string && data.readingMode in ['rsvp', 'spotlight', 'trace', 'paginated']))
+        && (!('pacerUnit' in data) || (data.pacerUnit is string && data.pacerUnit in ['word', 'phrase', 'line']))
+        && (!('progressUnit' in data) || (data.progressUnit is string && data.progressUnit in ['pages', 'time']))
+        && isOptionalNullableString(data, 'lastBookId', 128)
+        && isOptionalNumber(data, 'lastUpdated')
+        && isOptionalNumber(data, 'lastAggregationTime')
+        && isOptionalString(data, 'apiSyncToken', 256);
+    }
+
+    function isValidBookMeta(meta) {
+      return meta is map
+        && meta.keys().hasAll(['title', 'addedAt'])
+        && meta.keys().hasOnly(['title', 'addedAt', 'totalWords', 'extension', 'dateFinished'])
+        && meta.title is string && meta.title.size() <= 300
+        && meta.addedAt is number
+        && isOptionalNumber(meta, 'totalWords')
+        && isOptionalString(meta, 'extension', 16)
+        && isOptionalNullableNumber(meta, 'dateFinished');
+    }
+
+    function isValidBookProgress(progress) {
+      return progress is map
+        && progress.keys().hasAll(['wordIndex', 'lastReadAt'])
+        && progress.keys().hasOnly([
+          'wordIndex',
+          'lastReadAt',
+          'furthestWordIndex',
+          'cumulativeWordsRead',
+          'cumulativeExpectedWords',
+          'cumulativeDurationSeconds'
+        ])
+        && progress.wordIndex is number
+        && progress.lastReadAt is number
+        && isOptionalNumber(progress, 'furthestWordIndex')
+        && isOptionalNumber(progress, 'cumulativeWordsRead')
+        && isOptionalNumber(progress, 'cumulativeExpectedWords')
+        && isOptionalNumber(progress, 'cumulativeDurationSeconds');
+    }
+
+    function isValidBookSettings(settings) {
+      return settings is map
+        && settings.keys().hasAll(['wpm'])
+        && settings.keys().hasOnly(['wpm', 'vanityWpmRatio'])
+        && settings.wpm is number
+        && isOptionalNumber(settings, 'vanityWpmRatio');
+    }
+
+    function isValidBookAnalysis(analysis) {
+      return analysis is map
+        && analysis.keys().hasOnly(['realEndQuote', 'realEndIndex'])
+        && isOptionalNullableString(analysis, 'realEndQuote', 2000)
+        && isOptionalNullableNumber(analysis, 'realEndIndex');
+    }
+
+    function isValidBookStorage(storage) {
+      return storage is map
+        && storage.keys().hasOnly(['cloudUrl', 'storagePath'])
+        && isOptionalString(storage, 'cloudUrl', 2048)
+        && isOptionalString(storage, 'storagePath', 512);
+    }
+
+    function isValidBook(data, bookId) {
+      return data.keys().hasAll(['id', 'meta', 'progress', 'settings', 'analysis', 'storage'])
+        && data.keys().hasOnly(['id', 'archived', 'meta', 'progress', 'settings', 'analysis', 'storage'])
+        && data.id is string && data.id == bookId && data.id.size() <= 128
+        && isOptionalBool(data, 'archived')
+        && isValidBookMeta(data.meta)
+        && isValidBookProgress(data.progress)
+        && isValidBookSettings(data.settings)
+        && isValidBookAnalysis(data.analysis)
+        && isValidBookStorage(data.storage);
+    }
+
+    function isValidIllustration(data, illustrationId) {
+      return data.keys().hasAll(['id', 'prompt', 'url', 'createdAt', 'wordIndex'])
+        && data.keys().hasOnly(['id', 'prompt', 'url', 'createdAt', 'wordIndex'])
+        && data.id is string && data.id == illustrationId && data.id.size() <= 128
+        && data.prompt is string && data.prompt.size() <= 2000
+        && data.url is string && data.url.size() <= 2048
+        && data.createdAt is number
+        && data.wordIndex is number;
+    }
+
+    function isValidSession(data, sessionId) {
+      return data.keys().hasAll([
+        'id',
+        'bookId',
+        'bookTitle',
+        'startTime',
+        'endTime',
+        'startWordIndex',
+        'endWordIndex',
+        'wordsRead',
+        'durationSeconds',
+        'type'
+      ])
+        && data.keys().hasOnly([
+          'id',
+          'bookId',
+          'bookTitle',
+          'startTime',
+          'endTime',
+          'startWordIndex',
+          'endWordIndex',
+          'wordsRead',
+          'durationSeconds',
+          'type'
+        ])
+        && data.id is string && data.id == sessionId && data.id.size() <= 256
+        && data.bookId is string && data.bookId.size() <= 128
+        && data.bookTitle is string && data.bookTitle.size() <= 300
+        && data.startTime is number
+        && data.endTime is number
+        && data.startWordIndex is number
+        && data.endWordIndex is number
+        && data.wordsRead is number
+        && data.durationSeconds is number
+        && data.type is string
+        && data.type in ['reading', 'listening', 'rsvp', 'paginated', 'spotlight', 'trace'];
+    }
+
+    function isValidTelemetrySummary(summary) {
+      return summary is map
+        && summary.keys().hasOnly([
+          'tickCount',
+          'maxDriftMs',
+          'p95DriftMs',
+          'lateTicksOver20ms',
+          'frameCount',
+          'maxFrameMs',
+          'framesOver50ms',
+          'longTaskCount',
+          'maxLongTaskMs',
+          'layoutShiftCount'
+        ])
+        && isOptionalNumber(summary, 'tickCount')
+        && isOptionalNumber(summary, 'maxDriftMs')
+        && isOptionalNumber(summary, 'p95DriftMs')
+        && isOptionalNumber(summary, 'lateTicksOver20ms')
+        && isOptionalNumber(summary, 'frameCount')
+        && isOptionalNumber(summary, 'maxFrameMs')
+        && isOptionalNumber(summary, 'framesOver50ms')
+        && isOptionalNumber(summary, 'longTaskCount')
+        && isOptionalNumber(summary, 'maxLongTaskMs')
+        && isOptionalNumber(summary, 'layoutShiftCount');
+    }
+
+    function isValidRecording(data, recordingId) {
+      return data.keys().hasAll(['id', 'createdAt'])
+        && data.keys().hasOnly([
+          'id',
+          'url',
+          'storagePath',
+          'mimeType',
+          'sizeBytes',
+          'durationMs',
+          'note',
+          'createdAt',
+          'telemetryUrl',
+          'telemetryStoragePath',
+          'telemetrySummary'
+        ])
+        && data.id is string && data.id == recordingId && data.id.size() <= 128
+        && data.createdAt is number
+        && isOptionalString(data, 'url', 2048)
+        && isOptionalString(data, 'storagePath', 512)
+        && isOptionalString(data, 'mimeType', 128)
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0))
+        && (!('durationMs' in data) || (data.durationMs is number && data.durationMs >= 0))
+        && isOptionalString(data, 'note', 2000)
+        && isOptionalString(data, 'telemetryUrl', 2048)
+        && isOptionalString(data, 'telemetryStoragePath', 512)
+        && (!('telemetrySummary' in data) || isValidTelemetrySummary(data.telemetrySummary));
+    }
+
+    function isValidNetworkInfo(network) {
+      return network is map
+        && network.keys().hasOnly(['effectiveType', 'downlinkMbps', 'rttMs', 'saveData'])
+        && isOptionalString(network, 'effectiveType', 32)
+        && isOptionalNumber(network, 'downlinkMbps')
+        && isOptionalNumber(network, 'rttMs')
+        && isOptionalBool(network, 'saveData');
+    }
+
+    function isValidDebugTiming(data) {
+      return data.keys().hasAll(['event', 'durationMs', 'timestamp', 'buildId', 'userAgent', 'meta'])
+        && data.keys().hasOnly(['event', 'durationMs', 'timestamp', 'buildId', 'userAgent', 'network', 'meta'])
+        && data.event is string && data.event.size() <= 100
+        && data.durationMs is number
+        && data.timestamp is number
+        && data.buildId is string && data.buildId.size() <= 100
+        && data.userAgent is string && data.userAgent.size() <= 200
+        && (!('network' in data) || isValidNetworkInfo(data.network))
+        && data.meta is map && data.meta.keys().size() <= 20;
+    }
+
+    match /users/{userId} {
+      allow get, list, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserSettings(request.resource.data);
+
+      // Server-maintained storage quota document (clients may read, never write)
+      match /quota/{quotaDoc} {
+        allow get, list: if isOwner(userId);
+        allow create, update, delete: if false;
+      }
+
+      match /books/{bookId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidBook(request.resource.data, bookId);
+        allow update: if isOwner(userId)
+          && isValidBook(request.resource.data, bookId)
+          && areImmutableFieldsUnchanged(['id']);
+
+        match /illustrations/{illustrationId} {
+          allow get, list, delete: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidIllustration(request.resource.data, illustrationId);
+          allow update: if isOwner(userId)
+            && isValidIllustration(request.resource.data, illustrationId)
+            && areImmutableFieldsUnchanged(['id', 'createdAt']);
+        }
+      }
+
+      match /sessions/{sessionId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSession(request.resource.data, sessionId);
+        allow update: if isOwner(userId)
+          && isValidSession(request.resource.data, sessionId)
+          && areImmutableFieldsUnchanged(['id', 'bookId', 'startTime']);
+      }
+
+      match /aggregatedSessions/{sessionId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSession(request.resource.data, sessionId);
+        allow update: if isOwner(userId)
+          && isValidSession(request.resource.data, sessionId)
+          && areImmutableFieldsUnchanged(['id', 'bookId']);
+      }
+
+      match /recordings/{recordingId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidRecording(request.resource.data, recordingId);
+        allow update: if isOwner(userId)
+          && isValidRecording(request.resource.data, recordingId)
+          && areImmutableFieldsUnchanged(['id', 'createdAt']);
+      }
+
+      match /debugTimings/{timingId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidDebugTiming(request.resource.data);
+        allow update: if false;
+      }
     }
   }
 }
