@@ -110,6 +110,7 @@ export function PaginatedReaderView({
 
   const readingAreaRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+  const scrollBeforeRef = useRef<HTMLDivElement>(null);
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
@@ -431,6 +432,39 @@ export function PaginatedReaderView({
       maxImageHeight, invalidateLayout, renderStart,
     ],
   );
+
+  // In Center Scroll mode, fill the upper half of the viewport with preceding
+  // words from the current chapter so the top of a page never sits below blank space.
+  const SCROLL_CONTEXT_BEFORE_WORDS = 240;
+  const scrollBeforeStart = isCenterScrollMode
+    ? Math.max(chapterStart, renderStart - SCROLL_CONTEXT_BEFORE_WORDS)
+    : renderStart;
+  const renderedScrollBeforeContent = useMemo(() => {
+    if (!isCenterScrollMode || scrollBeforeStart >= renderStart) return null;
+    return renderPageWords(words.slice(scrollBeforeStart, renderStart), {
+      theme,
+      faces: faceFamilies(fontFamily),
+      spotlightBounds: spotlightStart !== undefined && spotlightEnd !== undefined
+        ? { start: spotlightStart, end: spotlightEnd }
+        : undefined,
+      spotlightStyle,
+      isLineHighlight: isLineHighlightActive,
+      maxImageHeight,
+    }, scrollBeforeStart);
+  }, [
+    isCenterScrollMode, scrollBeforeStart, renderStart, words, theme, fontFamily,
+    spotlightStart, spotlightEnd, spotlightStyle, isLineHighlightActive, maxImageHeight,
+  ]);
+
+  useLayoutEffect(() => {
+    const el = scrollBeforeRef.current;
+    if (!el || !isCenterScrollMode || scrollBeforeStart >= renderStart) return;
+    const y = Math.round(32 + centerScrollOffsetY - el.offsetHeight);
+    el.style.transform = `translate3d(0, ${y}px, 0)`;
+  }, [
+    isCenterScrollMode, centerScrollOffsetY, scrollBeforeStart, renderStart,
+    fontSize, lineHeight, effectivePaddingLeft, effectivePaddingRight,
+  ]);
 
   const traceStepUnits = useMemo(
     () => (isLineMode ? visualLines : isPhraseMode ? phraseChunks : wordTraceUnits),
@@ -1028,6 +1062,28 @@ export function PaginatedReaderView({
             }}
           >
             {renderedPageContent}
+          </div>
+        )}
+
+        {/* Preceding chapter context above the current page in Center Scroll mode */}
+        {isCenterScrollMode && renderedScrollBeforeContent && (
+          <div
+            ref={scrollBeforeRef}
+            data-testid="center-scroll-before"
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-x-0 top-0"
+            style={{
+              paddingLeft: `${effectivePaddingLeft}px`,
+              paddingRight: `${effectivePaddingRight}px`,
+              paddingBottom: words[renderStart]?.isParagraphStart ? undefined : 0,
+              fontSize: `${fontSize}px`,
+              lineHeight: `${lineHeight}px`,
+              fontSynthesis: 'weight style',
+              transition: 'transform 140ms ease-out',
+              willChange: 'transform',
+            }}
+          >
+            {renderedScrollBeforeContent}
           </div>
         )}
 

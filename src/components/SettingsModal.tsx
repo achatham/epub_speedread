@@ -372,6 +372,10 @@ export function SettingsModal({
           >
             Close Settings
           </button>
+
+          <p data-testid="settings-build-id" className="text-center text-[11px] opacity-40 font-mono">
+            Build {__BUILD_ID__}
+          </p>
         </div>
       </div>
     </div>
