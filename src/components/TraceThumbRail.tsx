@@ -76,8 +76,8 @@ export function TraceThumbRail({
   const [isDragging, setIsDragging] = useState(false);
   const [overscrollNext, setOverscrollNext] = useState(0);
   const [overscrollPrev, setOverscrollPrev] = useState(0);
-  const [pullFraction, setPullFraction] = useState(0);
   const [liveWpm, setLiveWpm] = useState<number | null>(null);
+  const beadRef = useRef<HTMLDivElement>(null);
 
   const dragRef = useRef<{
     startY: number;
@@ -233,6 +233,13 @@ export function TraceThumbRail({
     chaseRafRef.current = requestAnimationFrame(step);
   };
 
+  const setBeadPullFraction = (fraction: number) => {
+    const bead = beadRef.current;
+    if (bead && continuous) {
+      bead.style.top = `${Math.round(fraction * 100)}%`;
+    }
+  };
+
   const resetDrag = () => {
     cancelChase();
     pendingTurnRef.current = null;
@@ -240,7 +247,7 @@ export function TraceThumbRail({
     setIsDragging(false);
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    setPullFraction(0);
+    setBeadPullFraction(0);
     // Intentionally keep liveWpm and paceStateRef intact so quick finger
     // repositions continue the readout seamlessly instead of resetting.
   };
@@ -282,7 +289,7 @@ export function TraceThumbRail({
     setIsDragging(true);
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    setPullFraction(0);
+    setBeadPullFraction(0);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -311,7 +318,7 @@ export function TraceThumbRail({
     const scrubDeltaY = e.clientY - drag.startY;
     if (continuous) {
       const trackHeight = Math.max(80, e.currentTarget.clientHeight - 36);
-      setPullFraction(Math.max(0, Math.min(1, scrubDeltaY / trackHeight)));
+      setBeadPullFraction(Math.max(0, Math.min(1, scrubDeltaY / trackHeight)));
     }
 
     if (useChunkMode) {
@@ -527,13 +534,14 @@ export function TraceThumbRail({
             />
           )}
           <div
+            ref={beadRef}
             data-testid="trace-rail-bead"
             className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
               continuous && isDragging ? 'transition-none' : 'transition-all duration-150 ease-out'
             } ${accentBg} ${
               isDragging ? 'w-3.5 h-3.5 scale-110' : 'w-2.5 h-2.5 opacity-80'
             }`}
-            style={{ top: `${Math.round((continuous ? pullFraction : pageFraction) * 100)}%` }}
+            style={{ top: continuous ? '0%' : `${Math.round(pageFraction * 100)}%` }}
           />
         </div>
 

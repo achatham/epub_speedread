@@ -112,6 +112,8 @@ export function PaginatedReaderView({
   const innerRef = useRef<HTMLDivElement>(null);
   const scrollBeforeRef = useRef<HTMLDivElement>(null);
   const scrollAfterRef = useRef<HTMLDivElement>(null);
+  const scrollBeforeHeightRef = useRef<number>(0);
+  const prevScrollRenderStartRef = useRef<number | null>(null);
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
@@ -364,14 +366,12 @@ export function PaginatedReaderView({
 
     el.style.transition = sameLine
       ? 'transform 75ms cubic-bezier(0.22, 1, 0.36, 1), width 75ms cubic-bezier(0.22, 1, 0.36, 1), height 75ms ease-out'
-      : isCenterScrollMode
-        ? 'transform 140ms ease-out'
-        : 'none';
+      : 'none';
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     el.style.width = `${w}px`;
     el.style.height = `${h}px`;
     prevPillTopRef.current = activePillRect.top;
-  }, [activePillRect, centerScrollOffsetY, isCenterScrollMode]);
+  }, [activePillRect, centerScrollOffsetY]);
 
   // Sync data-active-word / data-active-phrase attributes in O(1) on just the
   // 1–3 active spans so moving word-by-word never re-renders the whole page.
@@ -440,6 +440,8 @@ export function PaginatedReaderView({
 
   // In Center Scroll mode, fill the upper half of the viewport with preceding
   // words from the current chapter so the top of a page never sits below blank space.
+  // Use fixed off-sentence spotlightBounds so crossing a sentence boundary never
+  // re-renders ~480 off-page React word spans.
   const SCROLL_CONTEXT_BEFORE_WORDS = 240;
   const scrollBeforeStart = isCenterScrollMode
     ? Math.max(chapterStart, renderStart - SCROLL_CONTEXT_BEFORE_WORDS)
@@ -449,25 +451,27 @@ export function PaginatedReaderView({
     return renderPageWords(words.slice(scrollBeforeStart, renderStart), {
       theme,
       faces: faceFamilies(fontFamily),
-      spotlightBounds: spotlightStart !== undefined && spotlightEnd !== undefined
-        ? { start: spotlightStart, end: spotlightEnd }
-        : undefined,
+      spotlightBounds: { start: -1, end: -1 },
       spotlightStyle,
       isLineHighlight: isLineHighlightActive,
       maxImageHeight,
     }, scrollBeforeStart);
   }, [
     isCenterScrollMode, scrollBeforeStart, renderStart, words, theme, fontFamily,
-    spotlightStart, spotlightEnd, spotlightStyle, isLineHighlightActive, maxImageHeight,
+    spotlightStyle, isLineHighlightActive, maxImageHeight,
   ]);
 
+  // Measure scrollBefore height only when its content or typography changes,
+  // avoiding a synchronous forced reflow on every scrolled line.
   useLayoutEffect(() => {
     const el = scrollBeforeRef.current;
-    if (!el || !isCenterScrollMode || scrollBeforeStart >= renderStart) return;
-    const y = Math.round(innerPaddingTop + centerScrollOffsetY - el.offsetHeight);
-    el.style.transform = `translate3d(0, ${y}px, 0)`;
+    if (!el || !isCenterScrollMode || scrollBeforeStart >= renderStart) {
+      scrollBeforeHeightRef.current = 0;
+      return;
+    }
+    scrollBeforeHeightRef.current = el.offsetHeight;
   }, [
-    isCenterScrollMode, innerPaddingTop, centerScrollOffsetY, scrollBeforeStart, renderStart,
+    isCenterScrollMode, scrollBeforeStart, renderStart,
     fontSize, lineHeight, effectivePaddingLeft, effectivePaddingRight,
   ]);
 
@@ -481,27 +485,47 @@ export function PaginatedReaderView({
     return renderPageWords(words.slice(scrollAfterStart, scrollAfterEnd), {
       theme,
       faces: faceFamilies(fontFamily),
-      spotlightBounds: spotlightStart !== undefined && spotlightEnd !== undefined
-        ? { start: spotlightStart, end: spotlightEnd }
-        : undefined,
+      spotlightBounds: { start: -1, end: -1 },
       spotlightStyle,
       isLineHighlight: isLineHighlightActive,
       maxImageHeight,
     }, scrollAfterStart);
   }, [
     isCenterScrollMode, scrollAfterStart, scrollAfterEnd, words, theme, fontFamily,
-    spotlightStart, spotlightEnd, spotlightStyle, isLineHighlightActive, maxImageHeight,
+    spotlightStyle, isLineHighlightActive, maxImageHeight,
   ]);
 
   const lastVisualLineBottom = visualLines.length > 0 ? visualLines[visualLines.length - 1].bottom : 0;
+
+  // Apply Center Scroll transforms together with zero transition on page-turn
+  // frames so the new page snaps into place instead of flying vertically.
   useLayoutEffect(() => {
-    const el = scrollAfterRef.current;
-    if (!el || !isCenterScrollMode || scrollAfterEnd <= scrollAfterStart || lastVisualLineBottom <= 0) return;
-    const y = Math.round(lastVisualLineBottom + centerScrollOffsetY);
-    el.style.transform = `translate3d(0, ${y}px, 0)`;
+    if (!isCenterScrollMode) {
+      prevScrollRenderStartRef.current = null;
+      return;
+    }
+    const isPageTurn = prevScrollRenderStartRef.current !== null && prevScrollRenderStartRef.current !== renderStart;
+    prevScrollRenderStartRef.current = renderStart;
+    const transition = isPageTurn ? 'none' : 'transform 140ms ease-out';
+
+    const inner = innerRef.current;
+    if (inner) {
+      inner.style.transition = transition;
+      inner.style.transform = `translate3d(0, ${centerScrollOffsetY}px, 0)`;
+    }
+    const before = scrollBeforeRef.current;
+    if (before && scrollBeforeStart < renderStart) {
+      before.style.transition = transition;
+      before.style.transform = `translate3d(0, ${Math.round(innerPaddingTop + centerScrollOffsetY - scrollBeforeHeightRef.current)}px, 0)`;
+    }
+    const after = scrollAfterRef.current;
+    if (after && scrollAfterEnd > scrollAfterStart && lastVisualLineBottom > 0) {
+      after.style.transition = transition;
+      after.style.transform = `translate3d(0, ${Math.round(lastVisualLineBottom + centerScrollOffsetY)}px, 0)`;
+    }
   }, [
-    isCenterScrollMode, lastVisualLineBottom, centerScrollOffsetY, scrollAfterStart, scrollAfterEnd,
-    fontSize, lineHeight, effectivePaddingLeft, effectivePaddingRight,
+    isCenterScrollMode, renderStart, innerPaddingTop, centerScrollOffsetY,
+    scrollBeforeStart, scrollAfterStart, scrollAfterEnd, lastVisualLineBottom,
   ]);
 
   const traceStepUnits = useMemo(
@@ -1090,13 +1114,7 @@ export function PaginatedReaderView({
               // :root sets font-synthesis: none, which would silently drop the
               // book's emphasis for families without real italic/bold faces.
               fontSynthesis: 'weight style',
-              ...(isCenterScrollMode
-                ? {
-                    transform: `translate3d(0, ${centerScrollOffsetY}px, 0)`,
-                    transition: 'transform 140ms ease-out',
-                    willChange: 'transform',
-                  }
-                : {}),
+              ...(isCenterScrollMode ? { willChange: 'transform' } : {}),
             }}
           >
             {renderedPageContent}
@@ -1117,7 +1135,6 @@ export function PaginatedReaderView({
               fontSize: `${fontSize}px`,
               lineHeight: `${lineHeight}px`,
               fontSynthesis: 'weight style',
-              transition: 'transform 140ms ease-out',
               willChange: 'transform',
             }}
           >
@@ -1138,7 +1155,6 @@ export function PaginatedReaderView({
               fontSize: `${fontSize}px`,
               lineHeight: `${lineHeight}px`,
               fontSynthesis: 'weight style',
-              transition: 'transform 140ms ease-out',
               willChange: 'transform',
             }}
           >
