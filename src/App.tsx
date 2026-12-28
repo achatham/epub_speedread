@@ -553,7 +553,16 @@ function App() {
         furthestWordIndex: bookRecord.progress.furthestWordIndex ?? bookRecord.progress.wordIndex ?? 0,
       };
       const local = readLocalProgress(bookRecord.id);
-      const { position: initialStart } = mergeProgress(local, recorded);
+      const { position: initialStart, source: initialSource } = mergeProgress(local, recorded);
+      // Persist the restored position with its *original* reachedAt BEFORE
+      // arming useProgressSync (loadedBookIdRef). Otherwise useProgressSync
+      // sees saved.wordIndex !== currentIndex, mistakes the restored cache
+      // position for fresh reading, stamps it with Date.now(), and overwrites
+      // a newer position from another device when resolveStartPosition lands.
+      writeLocalProgress(bookRecord.id, {
+        ...initialStart,
+        pendingSync: initialSource === 'local' && (local?.pendingSync ?? false),
+      });
       const initialWpm = result.wpm;
       const initialVanityRatio = bookRecord.settings.vanityWpmRatio;
 
@@ -600,12 +609,13 @@ function App() {
           const remoteMs = Math.round(performance.now() - tRemoteStart);
           let caughtUp = false;
           if (currentBookIdRef.current === bookRecord.id) {
-            if (remoteStart.furthestWordIndex > initialStart.furthestWordIndex) {
+            const liveState = useReaderStore.getState();
+            if (liveState.furthestIndex === null || remoteStart.furthestWordIndex > liveState.furthestIndex) {
               setFurthestIndex(remoteStart.furthestWordIndex);
             }
-            if (remoteStart.reachedAt > initialStart.reachedAt && remoteStart.wordIndex !== initialStart.wordIndex) {
+            if (!liveState.isPlaying && remoteStart.reachedAt > initialStart.reachedAt && remoteStart.wordIndex !== liveState.currentIndex) {
               caughtUp = true;
-              console.log(`[Startup] Caught up to newer remote position: ${initialStart.wordIndex} -> ${remoteStart.wordIndex}`);
+              console.log(`[Startup] Caught up to newer remote position: ${liveState.currentIndex} -> ${remoteStart.wordIndex}`);
               setCurrentIndex(remoteStart.wordIndex);
             }
           }
@@ -615,6 +625,9 @@ function App() {
             meta: {
               bookId: bookRecord.id,
               caughtUp,
+              fromIndex: initialStart.wordIndex,
+              toIndex: remoteStart.wordIndex,
+              furthest: remoteStart.furthestWordIndex,
             },
           });
         })
