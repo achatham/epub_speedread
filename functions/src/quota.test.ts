@@ -16,12 +16,12 @@ describe('quota resolution', () => {
     expect(resolveQuotaLimitBytes(undefined, false)).toBe(DEFAULT_QUOTA_BYTES);
     expect(resolveQuotaLimitBytes('random@example.com', true)).toBe(DEFAULT_QUOTA_BYTES);
     // Unverified email must NOT receive the listed quota.
-    expect(resolveQuotaLimitBytes('chatham@gmail.com', false)).toBe(DEFAULT_QUOTA_BYTES);
+    expect(resolveQuotaLimitBytes('andrew@andrewchatham.com', false)).toBe(DEFAULT_QUOTA_BYTES);
   });
 
   it('grants 1 GiB to listed verified accounts (case-insensitive)', () => {
-    expect(resolveQuotaLimitBytes('chatham@gmail.com', true)).toBe(LISTED_QUOTA_BYTES);
-    expect(resolveQuotaLimitBytes('CHATHAM@GMAIL.COM', true)).toBe(LISTED_QUOTA_BYTES);
+    expect(resolveQuotaLimitBytes('andrew@andrewchatham.com', true)).toBe(LISTED_QUOTA_BYTES);
+    expect(resolveQuotaLimitBytes('ANDREW@ANDREWCHATHAM.COM', true)).toBe(LISTED_QUOTA_BYTES);
   });
 
   it('prefers an explicit positive Firestore override when present', () => {
@@ -32,7 +32,7 @@ describe('quota resolution', () => {
 
   it('resolves max per-book bytes for standard vs listed accounts', () => {
     expect(resolveMaxBookBytes('random@example.com', true)).toBe(DEFAULT_MAX_BOOK_BYTES);
-    expect(resolveMaxBookBytes('chatham@gmail.com', true)).toBe(LISTED_MAX_BOOK_BYTES);
+    expect(resolveMaxBookBytes('andrew@andrewchatham.com', true)).toBe(LISTED_MAX_BOOK_BYTES);
     expect(resolveMaxBookBytes('random@example.com', true, 10_000_000)).toBe(10_000_000);
   });
 });

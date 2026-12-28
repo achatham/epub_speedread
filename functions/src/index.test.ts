@@ -463,7 +463,7 @@ describe('importBook validation and quotas', () => {
     expect(badMagic.statusCode).toBe(400);
   });
 
-  it('enforces the 100 MiB default quota and allows 1 GiB for chatham@gmail.com', async () => {
+  it('enforces the 100 MiB default quota and allows 1 GiB for andrew@andrewchatham.com', async () => {
     store.quota = { usedBytes: 100 * 1024 * 1024 - 2, fileCount: 5 };
     const blocked = await callImport({
       query: { token: TOKEN, title: 'Over Quota', extension: 'epub' },
@@ -473,7 +473,7 @@ describe('importBook validation and quotas', () => {
     expect(blocked.body.error).toBe('Storage quota exceeded');
 
     // Listed account gets 1 GiB limit.
-    store.authUser = { email: 'chatham@gmail.com', emailVerified: true };
+    store.authUser = { email: 'andrew@andrewchatham.com', emailVerified: true };
     const allowed = await callImport({
       query: { token: TOKEN, title: 'Listed Account Book', extension: 'epub' },
       body: VALID_EPUB,
@@ -513,8 +513,8 @@ describe('storage quota triggers', () => {
     });
   });
 
-  it('grants 1 GiB limit to verified chatham@gmail.com in storage triggers', async () => {
-    store.authUser = { email: 'chatham@gmail.com', emailVerified: true };
+  it('grants 1 GiB limit to verified andrew@andrewchatham.com in storage triggers', async () => {
+    store.authUser = { email: 'andrew@andrewchatham.com', emailVerified: true };
     await finalizeHandler({
       data: { name: `users/${UID}/books/big.pdf`, size: String(200 * 1024 * 1024) },
     });

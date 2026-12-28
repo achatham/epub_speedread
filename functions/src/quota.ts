@@ -12,7 +12,7 @@ export const LISTED_MAX_BOOK_BYTES = 100 * 1024 * 1024; // 100 MiB
  * per-UID via the server-only Firestore doc `users/{uid}/quota/usage` (`limitBytes`).
  */
 export const LISTED_ACCOUNT_QUOTAS: Record<string, number> = {
-  "chatham@gmail.com": LISTED_QUOTA_BYTES,
+  "andrew@andrewchatham.com": LISTED_QUOTA_BYTES,
 };
 
 export const ALLOWED_BOOK_EXTENSIONS = new Set(["epub", "pdf"]);

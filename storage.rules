@@ -2,7 +2,7 @@ rules_version = '2';
 
 // Storage quotas:
 // - Default user quota: 100 MiB (104,857,600 bytes) total across all user files.
-// - Listed accounts (chatham@gmail.com, verified email): 1 GiB (1,073,741,824 bytes).
+// - Listed accounts (andrew@andrewchatham.com, verified email): 1 GiB (1,073,741,824 bytes).
 // - Per-user server-side overrides can also be set on Firestore doc
 //   `users/{uid}/quota/usage` (`limitBytes` field).
 // - Cloud Functions (`onUserStorageObjectFinalized` / `onUserStorageObjectDeleted`)
@@ -21,7 +21,7 @@ service firebase.storage {
     function isListedAccount() {
       return isAuthenticated()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'chatham@gmail.com';
+        && request.auth.token.email in ['andrew@andrewchatham.com'];
     }
 
     function defaultQuotaBytes() {
