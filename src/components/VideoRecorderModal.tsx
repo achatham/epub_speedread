@@ -286,11 +286,13 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
       URL.revokeObjectURL(pendingRef.current.previewUrl);
     }
     const previewUrl = URL.createObjectURL(file);
-    setPending({
+    setPending((prev) => ({
       blob: file,
       previewUrl,
       mimeType: file.type || 'video/mp4',
-    });
+      ...(prev?.durationMs !== undefined ? { durationMs: prev.durationMs } : {}),
+      ...(prev?.telemetry ? { telemetry: prev.telemetry } : {}),
+    }));
   };
 
   const handleDiscard = () => {

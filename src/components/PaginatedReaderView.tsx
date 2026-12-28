@@ -122,6 +122,7 @@ export function PaginatedReaderView({
   const pacerPillLayerRef = useRef<HTMLDivElement>(null);
   const prevPillTopRef = useRef<number | null>(null);
   const activeDomNodesRef = useRef<Element[]>([]);
+  const activeRangeDomNodesRef = useRef<{ nodes: Element[]; dimClass: string }>({ nodes: [], dimClass: '' });
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const jumpNoticeTimerRef = useRef<number | null>(null);
   const [traceRailStatus, setTraceRailStatus] = useState<string | null>(null);
@@ -382,6 +383,21 @@ export function PaginatedReaderView({
     prevPillTopRef.current = activePillRect.top;
   }, [activePillRect, isCenterScrollMode, isMeasuring, currentIndex]);
 
+  const spotlightStyle: 'spotlight' | 'trace' | undefined = isSpotlightPlaying
+    ? 'spotlight'
+    : isTraceMode
+      ? 'trace'
+      : undefined;
+  const staticHighlightIndex = isPacerActive ? undefined : currentIndex;
+  const staticHighlightPicked = !isPacerActive && pickedIndex === currentIndex;
+  const maxImageHeight = areaDims ? Math.max(120, areaDims.h - 160) : undefined;
+  const isLineHighlightActive = activeLine !== null;
+  const activeDimClass = spotlightStyle === 'spotlight'
+    ? 'opacity-35'
+    : spotlightStyle === 'trace'
+      ? 'opacity-45'
+      : '';
+
   // Sync data-active-word / data-active-phrase attributes in O(1) on just the
   // 1–3 active spans so moving word-by-word never re-renders the whole page.
   useLayoutEffect(() => {
@@ -412,29 +428,47 @@ export function PaginatedReaderView({
     activeDomNodesRef.current = touched;
   }, [isPacerActive, isRsvpPlaying, currentIndex, activePhrase, renderStart, renderEnd, visualLines, activeSpotlightBounds]);
 
-  const spotlightStart = activeSpotlightBounds?.start;
-  const spotlightEnd = activeSpotlightBounds?.end;
-  const spotlightStyle: 'spotlight' | 'trace' | undefined = isSpotlightPlaying
-    ? 'spotlight'
-    : isTraceMode
-      ? 'trace'
-      : undefined;
-  const staticHighlightIndex = isPacerActive ? undefined : currentIndex;
-  const staticHighlightPicked = !isPacerActive && pickedIndex === currentIndex;
-  const maxImageHeight = areaDims ? Math.max(120, areaDims.h - 160) : undefined;
-  const isLineHighlightActive = activeLine !== null;
+  // Sync active sentence / line dim state in O(1) on just the affected spans so
+  // crossing a sentence boundary (every 1–2 phrases in fast dialogue) never
+  // forces React to reconcile the entire page of hundreds of word spans.
+  useLayoutEffect(() => {
+    const prev = activeRangeDomNodesRef.current;
+    if (prev.nodes.length > 0) {
+      for (const node of prev.nodes) {
+        if (prev.dimClass) node.classList.add(prev.dimClass);
+        node.removeAttribute('data-active-line');
+      }
+    }
+    activeRangeDomNodesRef.current = { nodes: [], dimClass: activeDimClass };
 
-  // Memoize rendered page paragraphs so advancing word-by-word within the same
-  // sentence in Spotlight/Trace does zero React span reconciliation.
+    if (!isPacerActive || isRsvpPlaying || !activeSpotlightBounds) return;
+    const inner = innerRef.current;
+    if (!inner) return;
+
+    const start = Math.max(renderStart, activeSpotlightBounds.start);
+    const end = Math.min(renderEnd - 1, activeSpotlightBounds.end);
+    const touched: Element[] = [];
+    for (let i = start; i <= end; i++) {
+      const el = inner.querySelector(`[data-word-idx="${i}"]`);
+      if (!el) continue;
+      if (activeDimClass) el.classList.remove(activeDimClass);
+      if (isLineHighlightActive) el.setAttribute('data-active-line', 'true');
+      touched.push(el);
+    }
+    activeRangeDomNodesRef.current = { nodes: touched, dimClass: activeDimClass };
+  }, [isPacerActive, isRsvpPlaying, activeSpotlightBounds, activeDimClass, isLineHighlightActive, renderStart, renderEnd]);
+
+  // Memoize rendered page paragraphs so advancing word-by-word, phrase-by-phrase,
+  // or sentence-by-sentence in Spotlight/Trace does zero React span reconciliation.
   const renderedPageContent = useMemo(
     () => renderPageWords(pageWords, {
       theme,
       faces: faceFamilies(fontFamily),
       highlightIndex: staticHighlightIndex,
       isHighlightPicked: staticHighlightPicked,
-      spotlightBounds: spotlightStart !== undefined && spotlightEnd !== undefined
-        ? { start: spotlightStart, end: spotlightEnd }
-        : undefined,
+      // When pacer is active, use fixed off-sentence bounds so all spans start
+      // dimmed and the O(1) layout effect above un-dims only the active range.
+      spotlightBounds: isPacerActive ? { start: -1, end: -1 } : undefined,
       spotlightStyle,
       isLineHighlight: isLineHighlightActive,
       maxImageHeight,
@@ -442,7 +476,7 @@ export function PaginatedReaderView({
     }, renderStart),
     [
       pageWords, theme, fontFamily, staticHighlightIndex, staticHighlightPicked,
-      spotlightStart, spotlightEnd, spotlightStyle, isLineHighlightActive,
+      isPacerActive, spotlightStyle, isLineHighlightActive,
       maxImageHeight, invalidateLayout, renderStart,
     ],
   );
