@@ -33,7 +33,7 @@ interface TraceThumbRailProps {
 }
 
 /** Vertical drag distance (CSS px) per single word in Word mode. */
-const PX_PER_WORD = 10;
+const PX_PER_WORD = 8;
 /** Vertical drag distance (CSS px) per 2–3 word phrase in Phrase mode. */
 const PX_PER_PHRASE = 18;
 /** Vertical drag distance (CSS px) per visual line in Line mode. */
