@@ -445,7 +445,7 @@ export function TraceThumbRail({
       data-testid="trace-thumb-rail-container"
       data-rail-side={side}
       data-pacer-unit={unit}
-      className={`absolute ${sidePosition} top-[10%] sm:top-[16%] bottom-3 sm:bottom-5 z-30 flex flex-col items-center gap-1.5 sm:gap-2 select-none`}
+      className={`absolute ${sidePosition} top-[10%] sm:top-[16%] bottom-3 sm:bottom-5 [@media(max-height:500px)]:top-1.5 [@media(max-height:500px)]:bottom-1.5 z-30 flex flex-col items-center gap-1.5 sm:gap-2 [@media(max-height:500px)]:gap-1 select-none`}
       onClick={(e) => e.stopPropagation()}
     >
       <button
@@ -456,7 +456,7 @@ export function TraceThumbRail({
           onToggleSide();
         }}
         onPointerDown={(e) => e.stopPropagation()}
-        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-colors opacity-65 hover:opacity-100 ${railChrome}`}
+        className={`w-7 h-7 sm:w-8 sm:h-8 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-6 rounded-full border flex items-center justify-center transition-colors opacity-65 hover:opacity-100 ${railChrome}`}
         title={side === 'right' ? 'Move thumb rail to left side' : 'Move thumb rail to right side'}
         aria-label={side === 'right' ? 'Move thumb rail to left side' : 'Move thumb rail to right side'}
       >
@@ -474,7 +474,7 @@ export function TraceThumbRail({
           onStepBackward();
         }}
         style={{ touchAction: 'none' }}
-        className={`w-10 h-9 sm:w-12 sm:h-11 rounded-full border backdrop-blur-sm flex items-center justify-center transition-transform active:scale-95 opacity-80 hover:opacity-100 ${railChrome}`}
+        className={`w-10 h-9 sm:w-12 sm:h-11 [@media(max-height:500px)]:w-10 [@media(max-height:500px)]:h-7 rounded-full border backdrop-blur-sm flex items-center justify-center transition-transform active:scale-95 opacity-80 hover:opacity-100 ${railChrome}`}
         title={unit === 'line' ? 'Previous line' : unit === 'phrase' ? 'Previous phrase' : 'Previous word'}
         aria-label={unit === 'line' ? 'Previous line' : unit === 'phrase' ? 'Previous phrase' : 'Previous word'}
       >
@@ -489,7 +489,7 @@ export function TraceThumbRail({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         style={{ touchAction: 'none' }}
-        className={`relative flex-1 w-10 sm:w-12 rounded-full border backdrop-blur-sm flex flex-col items-center justify-between py-2.5 sm:py-3 cursor-pointer transition-colors ${
+        className={`relative flex-1 w-10 sm:w-12 [@media(max-height:500px)]:w-10 rounded-full border backdrop-blur-sm flex flex-col items-center justify-between py-2.5 sm:py-3 [@media(max-height:500px)]:py-1.5 cursor-pointer transition-colors ${
           isDragging ? activeBorder : railChrome
         }`}
         role="slider"

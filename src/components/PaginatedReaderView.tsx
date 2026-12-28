@@ -111,6 +111,7 @@ export function PaginatedReaderView({
   const readingAreaRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const scrollBeforeRef = useRef<HTMLDivElement>(null);
+  const scrollAfterRef = useRef<HTMLDivElement>(null);
   
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
@@ -193,7 +194,11 @@ export function PaginatedReaderView({
   const lineHeight = Math.round(fontSize * 1.5);
 
   const isCompactScreen = (areaDims?.w ?? (typeof window !== 'undefined' ? window.innerWidth : 800)) < 640;
-  const traceRailClearance = isCompactScreen ? 52 : 68;
+  const isShortLandscape = typeof window !== 'undefined'
+    ? (areaDims?.h ?? window.innerHeight) <= 360 || window.innerHeight <= 500
+    : false;
+  const innerPaddingTop = isShortLandscape ? 12 : 32;
+  const traceRailClearance = isCompactScreen || isShortLandscape ? 52 : 68;
   const effectivePaddingLeft = isTraceMode && traceRailSide === 'left' ? Math.max(margin, traceRailClearance) : margin;
   const effectivePaddingRight = isTraceMode && traceRailSide === 'right' ? Math.max(margin, traceRailClearance) : margin;
 
@@ -459,10 +464,43 @@ export function PaginatedReaderView({
   useLayoutEffect(() => {
     const el = scrollBeforeRef.current;
     if (!el || !isCenterScrollMode || scrollBeforeStart >= renderStart) return;
-    const y = Math.round(32 + centerScrollOffsetY - el.offsetHeight);
+    const y = Math.round(innerPaddingTop + centerScrollOffsetY - el.offsetHeight);
     el.style.transform = `translate3d(0, ${y}px, 0)`;
   }, [
-    isCenterScrollMode, centerScrollOffsetY, scrollBeforeStart, renderStart,
+    isCenterScrollMode, innerPaddingTop, centerScrollOffsetY, scrollBeforeStart, renderStart,
+    fontSize, lineHeight, effectivePaddingLeft, effectivePaddingRight,
+  ]);
+
+  const SCROLL_CONTEXT_AFTER_WORDS = 240;
+  const scrollAfterStart = pageEndIndex ?? renderEnd;
+  const scrollAfterEnd = isCenterScrollMode
+    ? Math.min(nextChapterStart, scrollAfterStart + SCROLL_CONTEXT_AFTER_WORDS)
+    : scrollAfterStart;
+  const renderedScrollAfterContent = useMemo(() => {
+    if (!isCenterScrollMode || scrollAfterEnd <= scrollAfterStart) return null;
+    return renderPageWords(words.slice(scrollAfterStart, scrollAfterEnd), {
+      theme,
+      faces: faceFamilies(fontFamily),
+      spotlightBounds: spotlightStart !== undefined && spotlightEnd !== undefined
+        ? { start: spotlightStart, end: spotlightEnd }
+        : undefined,
+      spotlightStyle,
+      isLineHighlight: isLineHighlightActive,
+      maxImageHeight,
+    }, scrollAfterStart);
+  }, [
+    isCenterScrollMode, scrollAfterStart, scrollAfterEnd, words, theme, fontFamily,
+    spotlightStart, spotlightEnd, spotlightStyle, isLineHighlightActive, maxImageHeight,
+  ]);
+
+  const lastVisualLineBottom = visualLines.length > 0 ? visualLines[visualLines.length - 1].bottom : 0;
+  useLayoutEffect(() => {
+    const el = scrollAfterRef.current;
+    if (!el || !isCenterScrollMode || scrollAfterEnd <= scrollAfterStart || lastVisualLineBottom <= 0) return;
+    const y = Math.round(lastVisualLineBottom + centerScrollOffsetY);
+    el.style.transform = `translate3d(0, ${y}px, 0)`;
+  }, [
+    isCenterScrollMode, lastVisualLineBottom, centerScrollOffsetY, scrollAfterStart, scrollAfterEnd,
     fontSize, lineHeight, effectivePaddingLeft, effectivePaddingRight,
   ]);
 
@@ -865,19 +903,19 @@ export function PaginatedReaderView({
     >
       {/* ── Header bar ─────────────────────────────────────────── */}
       {!isPlaying && (
-        <div className={`flex items-center justify-between px-4 py-2 border-b shrink-0 ${borderColor}`}>
-          <div className="flex items-center gap-4 min-w-0">
+        <div className={`flex items-center justify-between gap-2 px-2 sm:px-4 py-2 [@media(max-height:500px)]:py-1 border-b shrink-0 ${borderColor}`}>
+          <div className="flex items-center gap-1.5 sm:gap-4 min-w-0">
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 console.log("[PaginatedReaderView] Library button clicked");
                 onCloseBook();
               }}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md transition-colors ${itemHover} ${mutedText}`}
+              className={`flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md transition-colors ${itemHover} ${mutedText}`}
               title="Return to Library"
             >
               <ChevronLeft size={18} />
-              <span className="text-sm font-medium">Library</span>
+              <span className="hidden sm:inline text-sm font-medium">Library</span>
             </button>
 
             <span className={`text-xs uppercase tracking-widest font-semibold opacity-40 truncate max-w-[180px] ${(isSpotlightMode || isTraceMode) ? 'hidden sm:inline' : ''}`}>
@@ -904,18 +942,18 @@ export function PaginatedReaderView({
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               onClick={() => onFontSizeChange(Math.max(12, fontSize - 2))}
-              className={`px-2 py-1 text-xs rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
+              className={`px-1.5 sm:px-2 py-1 text-xs rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
               title="Decrease font size"
             >
               A−
             </button>
-            <span className={`text-xs font-mono ${mutedText} w-8 text-center`}>{fontSize}</span>
+            <span className={`text-xs font-mono ${mutedText} w-6 sm:w-8 text-center`}>{fontSize}</span>
             <button
               onClick={() => onFontSizeChange(Math.min(64, fontSize + 2))}
-              className={`px-2 py-1 text-xs rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
+              className={`px-1.5 sm:px-2 py-1 text-xs rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
               title="Increase font size"
             >
               A+
@@ -928,16 +966,16 @@ export function PaginatedReaderView({
             <button
               data-testid="margin-decrease"
               onClick={() => onMarginChange(Math.max(MIN_PAGINATED_MARGIN, margin - MARGIN_STEP))}
-              className={`px-2 py-1 rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
+              className={`px-1.5 sm:px-2 py-1 rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
               title="Narrower margins"
             >
               <UnfoldHorizontal size={14} />
             </button>
-            <span data-testid="margin-value" className={`text-xs font-mono ${mutedText} w-8 text-center`}>{margin}</span>
+            <span data-testid="margin-value" className={`text-xs font-mono ${mutedText} w-6 sm:w-8 text-center`}>{margin}</span>
             <button
               data-testid="margin-increase"
               onClick={() => onMarginChange(Math.min(MAX_PAGINATED_MARGIN, margin + MARGIN_STEP))}
-              className={`px-2 py-1 rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
+              className={`px-1.5 sm:px-2 py-1 rounded border ${borderColor} ${mutedText} hover:opacity-80 transition-opacity`}
               title="Wider margins"
             >
               <FoldHorizontal size={14} />
@@ -1041,7 +1079,7 @@ export function PaginatedReaderView({
           <div
             ref={innerRef}
             // Unselectable, or holding a word would start a text selection.
-            className="h-full w-full pt-8 pb-16 overflow-hidden select-none"
+            className="h-full w-full pt-8 pb-16 [@media(max-height:500px)]:pt-3 [@media(max-height:500px)]:pb-3 overflow-hidden select-none"
             style={{
               WebkitTouchCallout: 'none',
               paddingLeft: `${effectivePaddingLeft}px`,
@@ -1087,12 +1125,33 @@ export function PaginatedReaderView({
           </div>
         )}
 
+        {/* Trailing chapter context below the current page in Center Scroll mode */}
+        {isCenterScrollMode && renderedScrollAfterContent && (
+          <div
+            ref={scrollAfterRef}
+            data-testid="center-scroll-after"
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-x-0 top-0"
+            style={{
+              paddingLeft: `${effectivePaddingLeft}px`,
+              paddingRight: `${effectivePaddingRight}px`,
+              fontSize: `${fontSize}px`,
+              lineHeight: `${lineHeight}px`,
+              fontSynthesis: 'weight style',
+              transition: 'transform 140ms ease-out',
+              willChange: 'transform',
+            }}
+          >
+            {renderedScrollAfterContent}
+          </div>
+        )}
+
         {/* Soft edge fades and center gaze ticks for Center Scroll mode */}
         {isCenterScrollMode && (
           <>
             <div
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-x-0 top-0 h-20 z-10 bg-gradient-to-b ${
+              className={`pointer-events-none absolute inset-x-0 top-0 h-20 [@media(max-height:500px)]:h-10 z-10 bg-gradient-to-b ${
                 theme === 'bedtime'
                   ? 'from-black to-transparent'
                   : 'from-white dark:from-zinc-900 to-transparent'
@@ -1100,7 +1159,7 @@ export function PaginatedReaderView({
             />
             <div
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-x-0 bottom-0 h-20 z-10 bg-gradient-to-t ${
+              className={`pointer-events-none absolute inset-x-0 bottom-0 h-20 [@media(max-height:500px)]:h-10 z-10 bg-gradient-to-t ${
                 theme === 'bedtime'
                   ? 'from-black to-transparent'
                   : 'from-white dark:from-zinc-900 to-transparent'
@@ -1311,7 +1370,7 @@ export function PaginatedReaderView({
       ))}
 
       {/* ── Footer / controls ──────────────────────────────────── */}
-      <div className={`shrink-0 px-4 pt-3 pb-8 flex flex-col gap-2`}>
+      <div className={`shrink-0 px-4 pt-3 pb-8 [@media(max-height:500px)]:pt-1.5 [@media(max-height:500px)]:pb-1.5 flex flex-col gap-2 [@media(max-height:500px)]:gap-1`}>
         <div className="flex flex-col gap-1.5">
           {/* Chapter Progress bar. Kept fully opaque: on a dim screen in a dark
               room the translucent version washed out into the track entirely. */}
