@@ -30,6 +30,8 @@ interface TraceThumbRailProps {
   onPrevPage: () => void;
   /** Optional callback to render the live WPM / page-turn status elsewhere (e.g. footer) instead of floating over page text. */
   onStatusChange?: (status: string | null) => void;
+  /** When true (Center Scroll), the ball acts as a spring-back pull handle and resets on release. */
+  continuous?: boolean;
 }
 
 /** Vertical drag distance (CSS px) per single word in Word mode. */
@@ -69,10 +71,12 @@ export function TraceThumbRail({
   onNextPage,
   onPrevPage,
   onStatusChange,
+  continuous = false,
 }: TraceThumbRailProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [overscrollNext, setOverscrollNext] = useState(0);
   const [overscrollPrev, setOverscrollPrev] = useState(0);
+  const [pullFraction, setPullFraction] = useState(0);
   const [liveWpm, setLiveWpm] = useState<number | null>(null);
 
   const dragRef = useRef<{
@@ -236,6 +240,7 @@ export function TraceThumbRail({
     setIsDragging(false);
     setOverscrollNext(0);
     setOverscrollPrev(0);
+    setPullFraction(0);
     // Intentionally keep liveWpm and paceStateRef intact so quick finger
     // repositions continue the readout seamlessly instead of resetting.
   };
@@ -277,6 +282,7 @@ export function TraceThumbRail({
     setIsDragging(true);
     setOverscrollNext(0);
     setOverscrollPrev(0);
+    setPullFraction(0);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -303,6 +309,10 @@ export function TraceThumbRail({
     }
 
     const scrubDeltaY = e.clientY - drag.startY;
+    if (continuous) {
+      const trackHeight = Math.max(80, e.currentTarget.clientHeight - 36);
+      setPullFraction(Math.max(0, Math.min(1, scrubDeltaY / trackHeight)));
+    }
 
     if (useChunkMode) {
       const pxPerStep = unit === 'line' ? PX_PER_LINE : unit === 'phrase' ? PX_PER_PHRASE : PX_PER_WORD;
@@ -421,9 +431,9 @@ export function TraceThumbRail({
 
   const sidePosition = side === 'right' ? 'right-1.5 sm:right-2' : 'left-1.5 sm:left-2';
   const badgeSide = side === 'right' ? 'right-12 sm:right-16' : 'left-12 sm:left-16';
-  const statusText = isDragging && overscrollNext > 0.1
+  const statusText = !continuous && isDragging && overscrollNext > 0.1
     ? 'Next page ↓'
-    : isDragging && overscrollPrev > 0.1
+    : !continuous && isDragging && overscrollPrev > 0.1
       ? 'Prev page ↑'
       : liveWpm !== null
         ? `${liveWpm} wpm`
@@ -504,29 +514,32 @@ export function TraceThumbRail({
       >
         {/* Track groove + page position bead */}
         <div className="relative flex-1 w-1 my-1 rounded-full bg-current/15 overflow-visible">
-          {overscrollPrev > 0 && (
+          {!continuous && overscrollPrev > 0 && (
             <div
               className={`absolute top-0 left-0 right-0 rounded-full ${accentBg}`}
               style={{ height: `${Math.round(overscrollPrev * 30)}%` }}
             />
           )}
-          {overscrollNext > 0 && (
+          {!continuous && overscrollNext > 0 && (
             <div
               className={`absolute bottom-0 left-0 right-0 rounded-full ${accentBg}`}
               style={{ height: `${Math.round(overscrollNext * 30)}%` }}
             />
           )}
           <div
-            className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-100 ${accentBg} ${
+            data-testid="trace-rail-bead"
+            className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+              continuous && isDragging ? 'transition-none' : 'transition-all duration-150 ease-out'
+            } ${accentBg} ${
               isDragging ? 'w-3.5 h-3.5 scale-110' : 'w-2.5 h-2.5 opacity-80'
             }`}
-            style={{ top: `${Math.round(pageFraction * 100)}%` }}
+            style={{ top: `${Math.round((continuous ? pullFraction : pageFraction) * 100)}%` }}
           />
         </div>
 
         <ChevronDown
           size={18}
-          className={`transition-opacity ${overscrollNext > 0 ? 'opacity-100 scale-110' : 'opacity-65'}`}
+          className={`transition-opacity ${!continuous && overscrollNext > 0 ? 'opacity-100 scale-110' : 'opacity-65'}`}
         />
       </div>
 

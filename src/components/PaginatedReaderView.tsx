@@ -1264,6 +1264,7 @@ export function PaginatedReaderView({
             theme={theme}
             side={traceRailSide}
             unit={pacerUnit}
+            continuous={isCenterScrollMode}
             onToggleSide={() => setTraceRailSide(traceRailSide === 'right' ? 'left' : 'right')}
             currentIndex={currentIndex}
             pageStart={renderStart}
