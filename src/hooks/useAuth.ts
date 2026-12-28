@@ -24,6 +24,10 @@ const MOCK_STORAGE = {
     getAllBooks: async () => mockBooksList,
     getSessions: async () => [],
     getAggregatedSessions: async () => [],
+    getCachedAggregatedSessions: async () => [],
+    hasPendingSessions: () => false,
+    shouldReconcileStats: () => false,
+    reconcileSessions: async () => [],
     updateBookProgress: async (id: string, index: number, reachedAt: number = Date.now()) => {
         const furthestWordIndex = Math.max(index, mockProgress[id]?.furthestWordIndex || 0);
         mockProgress[id] = { wordIndex: index, reachedAt, furthestWordIndex };

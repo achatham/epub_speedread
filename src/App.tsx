@@ -291,8 +291,15 @@ function App() {
     handleLoadDemoBook,
     handleDeleteBook,
     handleToggleArchive,
-    refreshSessions
+    refreshSessions,
+    reconcileSessionsIfNeeded
   } = useLibrary(storageProvider, currentBookId, handleSelectBook, isLoading, lastBookId);
+
+  useEffect(() => {
+    if (ui.isStatsOpen) {
+      void reconcileSessionsIfNeeded();
+    }
+  }, [ui.isStatsOpen, reconcileSessionsIfNeeded]);
 
   useReadingSession(storageProvider);
 

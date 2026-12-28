@@ -84,35 +84,54 @@ export function useLibrary(
                     await fetchFreshBooks();
                 }
 
-                // Defer heavy 7k+ session maintenance briefly so it doesn't
-                // contend with opening the user's book over mobile LTE/VPN.
-                const runMaintenance = async () => {
+                // Load only the compact aggregatedSessions (~239 docs, with any
+                // local offline pending sessions folded on top). Never scan all
+                // 7k+ raw sessions on startup — that only happens on demand when
+                // StatsView opens and stats are dirty or stale.
+                const loadAggregates = async () => {
                     if (cancelled) return;
                     const tSessions = performance.now();
                     try {
-                        await storageProvider.pruneImplausibleSessions();
-                        if (cancelled) return;
-                        const history = await storageProvider.aggregateSessions();
-                        if (!cancelled) {
-                            setSessions(history);
+                        let showedCached = false;
+                        if (storageProvider.getCachedAggregatedSessions) {
+                            const cached = await storageProvider.getCachedAggregatedSessions();
+                            if (!cancelled && cached.length > 0) {
+                                showedCached = true;
+                                setSessions(cached);
+                                const cacheMs = Math.round(performance.now() - tSessions);
+                                console.log(`[Startup] loadAggregatedSessions (cache): ${cacheMs}ms (${cached.length} aggregates)`);
+                                storageProvider.recordStartupTiming?.({
+                                    event: 'loadAggregatedSessions',
+                                    durationMs: cacheMs,
+                                    meta: { aggregates: cached.length, source: 'cache' },
+                                });
+                            }
                         }
-                        const maintenanceMs = Math.round(performance.now() - tSessions);
-                        console.log(`[Startup] background sessions maintenance: ${maintenanceMs}ms (${history.length} aggregates)`);
-                        storageProvider.recordStartupTiming?.({
-                            event: 'backgroundSessionsMaintenance',
-                            durationMs: maintenanceMs,
-                            meta: { aggregates: history.length },
-                        });
+
+                        if (storageProvider.getAggregatedSessions) {
+                            const tServer = performance.now();
+                            const fresh = await storageProvider.getAggregatedSessions();
+                            if (!cancelled && (fresh.length > 0 || !showedCached)) {
+                                setSessions(fresh);
+                            }
+                            const serverMs = Math.round(performance.now() - tServer);
+                            console.log(`[Startup] loadAggregatedSessions (server): ${serverMs}ms (${fresh.length} aggregates)`);
+                            storageProvider.recordStartupTiming?.({
+                                event: 'loadAggregatedSessions',
+                                durationMs: serverMs,
+                                meta: { aggregates: fresh.length, source: 'server' },
+                            });
+                        }
                     } catch (err) {
-                        console.error('Failed to maintain reading history', err);
+                        console.error('Failed to load reading history', err);
                     }
                 };
 
                 if (sessionMaintenanceDelayMs <= 0) {
-                    void runMaintenance();
+                    void loadAggregates();
                 } else {
                     maintenanceTimer = window.setTimeout(() => {
-                        void runMaintenance();
+                        void loadAggregates();
                     }, sessionMaintenanceDelayMs);
                 }
             } catch (err) {
@@ -241,6 +260,30 @@ export function useLibrary(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageProvider]);
 
+    const reconcileSessionsIfNeeded = useCallback(async () => {
+        if (!storageProvider) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (storageProvider.shouldReconcileStats && !storageProvider.shouldReconcileStats()) return;
+
+        const t0 = performance.now();
+        try {
+            const history = storageProvider.reconcileSessions
+                ? await storageProvider.reconcileSessions()
+                : await storageProvider.aggregateSessions();
+            setSessions(history);
+            const reconcileMs = Math.round(performance.now() - t0);
+            console.log(`[Startup] reconcileSessions: ${reconcileMs}ms (${history.length} aggregates)`);
+            storageProvider.recordStartupTiming?.({
+                event: 'reconcileSessions',
+                durationMs: reconcileMs,
+                meta: { aggregates: history.length },
+            });
+        } catch (err) {
+            console.error('Failed to reconcile reading history', err);
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageProvider]);
+
     return {
         handleUpdateBookTitle,
         handleUpdateBookFinishedDate,
@@ -248,6 +291,7 @@ export function useLibrary(
         handleLoadDemoBook,
         handleDeleteBook,
         handleToggleArchive,
-        refreshSessions
+        refreshSessions,
+        reconcileSessionsIfNeeded
     };
 }

@@ -166,48 +166,58 @@ describe('useLibrary loading lifecycle', () => {
         expect(useLibraryStore.getState().library.map((b) => b.id)).toEqual(['new-book']);
     });
 
-    it('clears isLoadingLibrary before session pruning and aggregation finish', async () => {
-        let resolvePrune!: (count: number) => void;
-        const prunePromise = new Promise<number>((resolve) => {
-            resolvePrune = resolve;
+    it('loads cached and fresh aggregatedSessions on startup without scanning raw sessions', async () => {
+        let resolveServerAgg!: (sessions: any[]) => void;
+        const serverAggPromise = new Promise<any[]>((resolve) => {
+            resolveServerAgg = resolve;
         });
 
-        const aggregateSessions = vi.fn().mockResolvedValue([{ id: 's1' }]);
+        const pruneImplausibleSessions = vi.fn().mockResolvedValue(0);
+        const aggregateSessions = vi.fn().mockResolvedValue([]);
         const recordStartupTiming = vi.fn();
         const provider = {
             getAllBooks: vi.fn().mockResolvedValue([makeBook('book-1', 'Fast Book')]),
-            pruneImplausibleSessions: vi.fn(() => prunePromise),
+            getCachedAggregatedSessions: vi.fn().mockResolvedValue([{ id: 'cached-s1' }]),
+            getAggregatedSessions: vi.fn(() => serverAggPromise),
+            pruneImplausibleSessions,
             aggregateSessions,
             recordStartupTiming,
         } as unknown as FirestoreStorage;
 
         renderHook(() => useLibrary(provider, null, vi.fn(), false, null, 0));
 
-        // UI is unblocked as soon as books resolve, even though prune is still hanging.
+        // UI is unblocked as soon as books resolve, and cached aggregates populate immediately.
         await waitFor(() => {
             expect(useLibraryStore.getState().isLoadingLibrary).toBe(false);
             expect(useLibraryStore.getState().library.map((b) => b.id)).toEqual(['book-1']);
+            expect(useLibraryStore.getState().sessions).toHaveLength(1);
         });
-        expect(useLibraryStore.getState().sessions).toEqual([]);
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
                 event: 'getAllBooks',
                 meta: { bookCount: 1, source: 'server' },
             })
         );
-
-        // When background maintenance completes, sessions populate seamlessly.
-        await act(async () => {
-            resolvePrune(0);
-        });
-        await waitFor(() => {
-            expect(aggregateSessions).toHaveBeenCalledTimes(1);
-            expect(useLibraryStore.getState().sessions).toHaveLength(1);
-        });
         expect(recordStartupTiming).toHaveBeenCalledWith(
             expect.objectContaining({
-                event: 'backgroundSessionsMaintenance',
-                meta: { aggregates: 1 },
+                event: 'loadAggregatedSessions',
+                meta: { aggregates: 1, source: 'cache' },
+            })
+        );
+
+        // Fresh aggregates replace cached ones without touching raw sessions.
+        await act(async () => {
+            resolveServerAgg([{ id: 'fresh-s1' }, { id: 'fresh-s2' }]);
+        });
+        await waitFor(() => {
+            expect(useLibraryStore.getState().sessions).toHaveLength(2);
+        });
+        expect(pruneImplausibleSessions).not.toHaveBeenCalled();
+        expect(aggregateSessions).not.toHaveBeenCalled();
+        expect(recordStartupTiming).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'loadAggregatedSessions',
+                meta: { aggregates: 2, source: 'server' },
             })
         );
     });
@@ -252,5 +262,29 @@ describe('useLibrary loading lifecycle', () => {
                 meta: { bookCount: 1, source: 'server' },
             })
         );
+    });
+
+    it('reconcileSessionsIfNeeded only scans raw sessions when stats are dirty/stale', async () => {
+        const reconcileSessions = vi.fn().mockResolvedValue([{ id: 'reconciled-1' }]);
+        const shouldReconcileStats = vi.fn().mockReturnValue(false);
+        const provider = {
+            getAllBooks: vi.fn().mockResolvedValue([]),
+            shouldReconcileStats,
+            reconcileSessions,
+        } as unknown as FirestoreStorage;
+
+        const { result } = renderHook(() => useLibrary(provider, null, vi.fn(), false, null, 0));
+
+        await act(async () => {
+            await result.current.reconcileSessionsIfNeeded();
+        });
+        expect(reconcileSessions).not.toHaveBeenCalled();
+
+        shouldReconcileStats.mockReturnValue(true);
+        await act(async () => {
+            await result.current.reconcileSessionsIfNeeded();
+        });
+        expect(reconcileSessions).toHaveBeenCalledTimes(1);
+        expect(useLibraryStore.getState().sessions).toEqual([{ id: 'reconciled-1' }]);
     });
 });

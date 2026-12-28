@@ -2,7 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { db as firestore, storage as firebaseStorage } from './firebase';
 import { collection, doc, setDoc, getDocs, deleteDoc, getDoc, updateDoc, runTransaction, writeBatch, query, where, orderBy, getDocFromCache, getDocsFromCache } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
-import { buildAggregatedSessions, getAggregationPlan, isImplausiblySlowSession, getSessionWordsRead } from './stats';
+import { buildAggregatedSessions, getAggregationPlan, isImplausiblySlowSession, getSessionWordsRead, mergeSessionIntoAggregates } from './stats';
 import type { RemoteProgress } from './progress';
 
 /** Outcome of a progress write: what the server now holds, and whether it took ours. */
@@ -204,6 +204,10 @@ class LocalFileCache {
   }
 }
 
+const PENDING_SESSIONS_KEY_PREFIX = 'epub-rsvp:pending-sessions:';
+const STATS_RECONCILED_AT_KEY_PREFIX = 'epub-rsvp:stats-reconciled-at:';
+const DEFAULT_STATS_RECONCILE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
 // Main Storage Provider (Firestore + Local File Cache)
 export class FirestoreStorage {
   private fileCache = new LocalFileCache();
@@ -214,6 +218,68 @@ export class FirestoreStorage {
   constructor(userId: string) {
     this.userId = userId;
     if (!firestore) throw new Error("Firestore not initialized");
+    this.pendingSessions = this.loadPendingSessions();
+  }
+
+  private get pendingSessionsKey(): string {
+    return `${PENDING_SESSIONS_KEY_PREFIX}${this.userId}`;
+  }
+
+  private get statsReconciledAtKey(): string {
+    return `${STATS_RECONCILED_AT_KEY_PREFIX}${this.userId}`;
+  }
+
+  private loadPendingSessions(): ReadingSession[] {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(this.pendingSessionsKey) : null;
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private savePendingSessions(): void {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      if (this.pendingSessions.length === 0) {
+        localStorage.removeItem(this.pendingSessionsKey);
+      } else {
+        localStorage.setItem(this.pendingSessionsKey, JSON.stringify(this.pendingSessions));
+      }
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  }
+
+  private getLastStatsReconciledAt(): number {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(this.statsReconciledAtKey) : null;
+      return raw ? Number(raw) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private markStatsReconciled(): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(this.statsReconciledAtKey, String(Date.now()));
+      }
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  }
+
+  hasPendingSessions(): boolean {
+    return this.pendingSessions.length > 0;
+  }
+
+  shouldReconcileStats(maxAgeMs: number = DEFAULT_STATS_RECONCILE_INTERVAL_MS): boolean {
+    if (this.pendingSessions.length > 0) return true;
+    const last = this.getLastStatsReconciledAt();
+    return last === 0 || Date.now() - last > maxAgeMs;
   }
 
   private get userDocRef() {
@@ -350,33 +416,42 @@ export class FirestoreStorage {
    * are served from the local Firestore cache and the aggregates are derived in
    * memory, so nothing on this path needs a round trip to succeed.
    */
-  async aggregateSessions(): Promise<ReadingSession[]> {
+  async aggregateSessions(preloadedRawSessions?: ReadingSession[]): Promise<ReadingSession[]> {
     // Aggregation is triggered from several places that can fire in the same
     // burst on load. Without this guard each run read the collection before any
     // of the others had written, and they all wrote separate documents.
     if (!this.aggregationInFlight) {
-      this.aggregationInFlight = this.runAggregation()
+      this.aggregationInFlight = this.runAggregation(preloadedRawSessions)
         .finally(() => { this.aggregationInFlight = null; });
     }
     return this.aggregationInFlight;
   }
 
-  private async runAggregation(): Promise<ReadingSession[]> {
+  private async runAggregation(preloadedRawSessions?: ReadingSession[]): Promise<ReadingSession[]> {
     if (!firestore) return [];
     try {
       const [fetched, existingAggregated] = await Promise.all([
-        this.readCollectionCached(this.sessionsCollection),
-        this.getAggregatedSessions(),
+        preloadedRawSessions !== undefined
+          ? Promise.resolve(preloadedRawSessions)
+          : this.readCollectionCached(this.sessionsCollection),
+        this.readAggregatedDocsRaw(),
       ]);
 
       // A failed read must never be mistaken for "the user has no history" —
       // acting on it would delete every aggregate.
-      if (fetched === null) return existingAggregated;
+      if (fetched === null) return this.foldPendingSessions(existingAggregated);
 
       const fetchedIds = new Set(fetched.map(s => s.id));
-      this.pendingSessions = this.pendingSessions.filter(s => !fetchedIds.has(s.id));
+      const nextPending = this.pendingSessions.filter(s => !fetchedIds.has(s.id));
+      if (nextPending.length !== this.pendingSessions.length) {
+        this.pendingSessions = nextPending;
+        this.savePendingSessions();
+      }
       const rawSessions = [...fetched, ...this.pendingSessions];
-      if (rawSessions.length === 0) return [];
+      if (rawSessions.length === 0) {
+        this.markStatsReconciled();
+        return [];
+      }
 
       const { deleteIds, upsertSessions, sessions } = getAggregationPlan(existingAggregated, rawSessions);
 
@@ -385,6 +460,7 @@ export class FirestoreStorage {
         this.writeAggregates(deleteIds, upsertSessions);
       }
 
+      this.markStatsReconciled();
       return sessions;
     } catch (e) {
       console.error("Aggregation failed", e);
@@ -643,6 +719,7 @@ export class FirestoreStorage {
     // arrives on reconnect, and awaiting it used to stall the stats refresh
     // that callers chain onto this promise.
     this.pendingSessions.push(session);
+    this.savePendingSessions();
 
     setDoc(sessionRef, session).catch(e => console.error("Failed to persist reading session", e));
   }
@@ -695,8 +772,39 @@ export class FirestoreStorage {
     return (await this.readCollectionCached(this.sessionsCollection)) ?? [];
   }
 
+  private foldPendingSessions(base: ReadingSession[]): ReadingSession[] {
+    let result = base;
+    for (const pending of this.pendingSessions) {
+      result = mergeSessionIntoAggregates(result, pending);
+    }
+    return result;
+  }
+
+  private async readAggregatedDocsRaw(): Promise<ReadingSession[]> {
+    return (await this.readCollectionCached(this.aggregatedSessionsCollection)) ?? [];
+  }
+
+  /**
+   * Fast offline/cache-first read of aggregated daily stats with any local
+   * un-reconciled reading sessions folded on top. Safe in airplane mode.
+   */
+  async getCachedAggregatedSessions(bookId?: string): Promise<ReadingSession[]> {
+    let base: ReadingSession[] = [];
+    try {
+      const snap = await getDocsFromCache(this.aggregatedSessionsCollection);
+      base = snap.docs.map(d => d.data() as ReadingSession);
+    } catch {
+      base = [];
+    }
+    let sessions = this.foldPendingSessions(base);
+    if (bookId) {
+      sessions = sessions.filter(s => s.bookId === bookId);
+    }
+    return sessions.sort((a, b) => b.startTime - a.startTime);
+  }
+
   async getAggregatedSessions(bookId?: string): Promise<ReadingSession[]> {
-    let sessions = (await this.readCollectionCached(this.aggregatedSessionsCollection)) ?? [];
+    let sessions = this.foldPendingSessions(await this.readAggregatedDocsRaw());
     if (bookId) {
       sessions = sessions.filter(s => s.bookId === bookId);
     }
@@ -823,11 +931,11 @@ export class FirestoreStorage {
    *
    * Returns the number of session documents removed.
    */
-  async pruneImplausibleSessions(): Promise<number> {
+  async pruneImplausibleSessions(preloadedRawSessions?: ReadingSession[]): Promise<number> {
     if (!firestore) return 0;
 
     try {
-      const rawSessions = await this.getRawSessions();
+      const rawSessions = preloadedRawSessions ?? await this.getRawSessions();
       const implausible = rawSessions.filter(isImplausiblySlowSession);
       if (implausible.length === 0) return 0;
 
@@ -875,6 +983,29 @@ export class FirestoreStorage {
       console.error("Failed to prune implausible sessions", e);
       return 0;
     }
+  }
+
+  /**
+   * Reconciles aggregatedSessions against the raw session log in a single pass
+   * (one raw collection read instead of two). Intended to run only on demand
+   * when stats are opened and dirty/stale, never on cold app startup.
+   */
+  async reconcileSessions(): Promise<ReadingSession[]> {
+    if (!firestore) return [];
+    const fetched = await this.readCollectionCached(this.sessionsCollection);
+    if (fetched === null) {
+      return this.getCachedAggregatedSessions();
+    }
+    const implausibleIds = new Set(
+      fetched.filter(isImplausiblySlowSession).map(s => s.id)
+    );
+    if (implausibleIds.size > 0) {
+      await this.pruneImplausibleSessions(fetched);
+    }
+    const surviving = implausibleIds.size > 0
+      ? fetched.filter(s => !implausibleIds.has(s.id))
+      : fetched;
+    return this.aggregateSessions(surviving);
   }
 
   async saveChapterAudio(bookId: string, chapterIndex: number, speed: number, chunks: AudioChunk[]): Promise<void> {
