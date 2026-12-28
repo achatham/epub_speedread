@@ -82,13 +82,14 @@ export function PaginatedReaderView({
   } = useReaderStore();
   const {
     theme, fontFamily, paginatedFontSize: fontSize, paginatedMargin: margin,
-    readingMode, pacerUnit, traceRailSide, rsvpSettings,
+    readingMode, pacerUnit, traceRailSide, traceLayout, rsvpSettings,
     setPaginatedFontSize: onFontSizeChange, setPaginatedMargin: onMarginChange,
     setTraceRailSide,
   } = useSettingsStore();
 
   const isSpotlightMode = readingMode === 'spotlight';
   const isTraceMode = readingMode === 'trace';
+  const isCenterScrollMode = isTraceMode && !isPlaying && traceLayout === 'scroll';
   const isRsvpPlaying = isPlaying && !isSpotlightMode;
   const isSpotlightPlaying = isPlaying && isSpotlightMode;
   const isLineMode = pacerUnit === 'line' && (isSpotlightMode || isTraceMode);
@@ -326,6 +327,21 @@ export function PaginatedReaderView({
     return r ? { ...r, start: currentIndex, end: currentIndex } : null;
   }, [isPacerActive, isLineMode, wordRects, activePhrase, currentIndex]);
 
+  // Vertical offset (px) that keeps the active word/phrase/line parked at the
+  // vertical center of the reading viewport when Center Scroll is enabled.
+  const centerScrollOffsetY = useMemo(() => {
+    if (!isCenterScrollMode) return 0;
+    const viewportH = areaDims?.h || 0;
+    if (viewportH <= 0) return 0;
+    if (activeLine) {
+      return Math.round(viewportH / 2 - (activeLine.top + activeLine.bottom) / 2);
+    }
+    if (activePillRect) {
+      return Math.round(viewportH / 2 - (activePillRect.top + activePillRect.bottom) / 2);
+    }
+    return 0;
+  }, [isCenterScrollMode, areaDims?.h, activeLine, activePillRect]);
+
   // Glide the single GPU-composited pill smoothly across words on the same line,
   // and snap cleanly (no diagonal streak) when wrapping to a new visual line.
   useLayoutEffect(() => {
@@ -335,19 +351,21 @@ export function PaginatedReaderView({
       return;
     }
     const x = Math.max(0, activePillRect.left - 3);
-    const y = Math.max(0, activePillRect.top - 2);
+    const y = activePillRect.top - 2 + centerScrollOffsetY;
     const w = Math.max(8, activePillRect.right - activePillRect.left + 6);
     const h = Math.max(16, activePillRect.bottom - activePillRect.top + 4);
     const sameLine = prevPillTopRef.current !== null && Math.abs(activePillRect.top - prevPillTopRef.current) <= 8;
 
     el.style.transition = sameLine
       ? 'transform 75ms cubic-bezier(0.22, 1, 0.36, 1), width 75ms cubic-bezier(0.22, 1, 0.36, 1), height 75ms ease-out'
-      : 'none';
+      : isCenterScrollMode
+        ? 'transform 140ms ease-out'
+        : 'none';
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     el.style.width = `${w}px`;
     el.style.height = `${h}px`;
     prevPillTopRef.current = activePillRect.top;
-  }, [activePillRect]);
+  }, [activePillRect, centerScrollOffsetY, isCenterScrollMode]);
 
   // Sync data-active-word / data-active-phrase attributes in O(1) on just the
   // 1–3 active spans so moving word-by-word never re-renders the whole page.
@@ -902,6 +920,7 @@ export function PaginatedReaderView({
         data-testid="paginated-reading-area"
         data-is-measuring={isMeasuring}
         data-reading-mode={isSpotlightMode ? 'spotlight' : isTraceMode ? 'trace' : 'rsvp'}
+        data-trace-layout={isTraceMode ? traceLayout : undefined}
         onPointerDown={handlePaginatedPointerDown}
         onPointerMove={handlePaginatedPointerMove}
         onPointerUp={handlePaginatedPointerUp}
@@ -999,10 +1018,45 @@ export function PaginatedReaderView({
               // :root sets font-synthesis: none, which would silently drop the
               // book's emphasis for families without real italic/bold faces.
               fontSynthesis: 'weight style',
+              ...(isCenterScrollMode
+                ? {
+                    transform: `translate3d(0, ${centerScrollOffsetY}px, 0)`,
+                    transition: 'transform 140ms ease-out',
+                    willChange: 'transform',
+                  }
+                : {}),
             }}
           >
             {renderedPageContent}
           </div>
+        )}
+
+        {/* Soft edge fades and center gaze ticks for Center Scroll mode */}
+        {isCenterScrollMode && (
+          <>
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-x-0 top-0 h-20 z-10 bg-gradient-to-b ${
+                theme === 'bedtime'
+                  ? 'from-black to-transparent'
+                  : 'from-white dark:from-zinc-900 to-transparent'
+              }`}
+            />
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-x-0 bottom-0 h-20 z-10 bg-gradient-to-t ${
+                theme === 'bedtime'
+                  ? 'from-black to-transparent'
+                  : 'from-white dark:from-zinc-900 to-transparent'
+              }`}
+            />
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute top-1/2 -translate-y-1/2 left-1.5 w-1 h-5 rounded-full z-10 ${
+                theme === 'bedtime' ? 'bg-amber-600/45' : 'bg-red-500/45'
+              }`}
+            />
+          </>
         )}
 
         {/* GPU-composited gliding highlight pill for Spotlight / Trace Word & Phrase modes.
@@ -1036,7 +1090,7 @@ export function PaginatedReaderView({
                 : 'bg-red-500/10 dark:bg-red-500/15 border-red-600/70 dark:border-red-500/70'
             }`}
             style={{
-              transform: `translate3d(0, ${Math.max(0, activeLine.top - 3)}px, 0)`,
+              transform: `translate3d(0, ${activeLine.top - 3 + centerScrollOffsetY}px, 0)`,
               height: `${Math.max(20, activeLine.bottom - activeLine.top + 6)}px`,
               left: `${Math.max(8, effectivePaddingLeft - 10)}px`,
               right: `${Math.max(8, effectivePaddingRight - 10)}px`,

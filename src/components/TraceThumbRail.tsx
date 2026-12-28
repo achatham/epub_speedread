@@ -87,12 +87,42 @@ export function TraceThumbRail({
     didTurnPage: boolean;
   } | null>(null);
   const chaseRafRef = useRef<number | null>(null);
+  const pendingTurnRef = useRef<{
+    direction: 'next' | 'prev';
+    pointerY: number;
+    prevPageStart: number;
+  } | null>(null);
 
   // Active-time rolling WPM tracker persists across finger lifts/repositions,
   // keeping real reading pace honest while resetting after long idle pauses.
   const paceStateRef = useRef<TracePaceState>(EMPTY_TRACE_PACE_STATE);
   const lastTrackedIndexRef = useRef<number>(currentIndex);
   const hideWpmTimerRef = useRef<number | null>(null);
+
+  // When a drag triggers a page turn, keep the gesture alive and re-anchor on
+  // the new page as soon as its geometry arrives so the reader never has to lift.
+  useEffect(() => {
+    const pending = pendingTurnRef.current;
+    const drag = dragRef.current;
+    if (!pending || !drag) return;
+    if (pageStart === pending.prevPageStart) return;
+
+    const toNext = pending.direction === 'next';
+    const nextWord = toNext ? pageStart : Math.max(pageStart, pageEnd - 1);
+    const nextUnit = toNext ? 0 : Math.max(0, stepUnits.length - 1);
+    drag.startY = pending.pointerY;
+    drag.startIndex = nextWord;
+    drag.lastIndex = nextWord;
+    drag.desiredIndex = nextWord;
+    drag.startUnitIdx = nextUnit;
+    drag.lastUnitIdx = nextUnit;
+    drag.desiredUnitIdx = nextUnit;
+    drag.isScrubbing = true;
+    drag.didTurnPage = true;
+    pendingTurnRef.current = null;
+    setOverscrollNext(0);
+    setOverscrollPrev(0);
+  }, [pageStart, pageEnd, stepUnits]);
 
   useEffect(() => {
     paceStateRef.current = EMPTY_TRACE_PACE_STATE;
@@ -201,12 +231,26 @@ export function TraceThumbRail({
 
   const resetDrag = () => {
     cancelChase();
+    pendingTurnRef.current = null;
     dragRef.current = null;
     setIsDragging(false);
     setOverscrollNext(0);
     setOverscrollPrev(0);
     // Intentionally keep liveWpm and paceStateRef intact so quick finger
     // repositions continue the readout seamlessly instead of resetting.
+  };
+
+  const triggerContinuousPageTurn = (direction: 'next' | 'prev', pointerY: number) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    cancelChase();
+    drag.didTurnPage = true;
+    pendingTurnRef.current = { direction, pointerY, prevPageStart: pageStart };
+    setOverscrollNext(0);
+    setOverscrollPrev(0);
+    navigator.vibrate?.(12);
+    if (direction === 'next') onNextPage();
+    else onPrevPage();
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -238,7 +282,14 @@ export function TraceThumbRail({
   const handlePointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
     const drag = dragRef.current;
-    if (!drag || drag.didTurnPage) return;
+    if (!drag) return;
+
+    // While waiting for the new page to measure, track the pointer so we
+    // re-anchor seamlessly and let the reader keep dragging without lifting.
+    if (pendingTurnRef.current) {
+      pendingTurnRef.current.pointerY = e.clientY;
+      return;
+    }
 
     const deltaY = e.clientY - drag.startY;
     if (!drag.isScrubbing) {
@@ -289,15 +340,9 @@ export function TraceThumbRail({
       setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
 
       if (result.shouldTurnNext && canGoNext) {
-        drag.didTurnPage = true;
-        navigator.vibrate?.(12);
-        onNextPage();
-        resetDrag();
+        triggerContinuousPageTurn('next', e.clientY);
       } else if (result.shouldTurnPrev && canGoPrev) {
-        drag.didTurnPage = true;
-        navigator.vibrate?.(12);
-        onPrevPage();
-        resetDrag();
+        triggerContinuousPageTurn('prev', e.clientY);
       }
       return;
     }
@@ -332,15 +377,9 @@ export function TraceThumbRail({
     setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
 
     if (result.shouldTurnNext && canGoNext) {
-      drag.didTurnPage = true;
-      navigator.vibrate?.(12);
-      onNextPage();
-      resetDrag();
+      triggerContinuousPageTurn('next', e.clientY);
     } else if (result.shouldTurnPrev && canGoPrev) {
-      drag.didTurnPage = true;
-      navigator.vibrate?.(12);
-      onPrevPage();
-      resetDrag();
+      triggerContinuousPageTurn('prev', e.clientY);
     }
   };
 

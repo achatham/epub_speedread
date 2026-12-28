@@ -21,6 +21,7 @@ interface SettingsState {
   readingMode: ReadingMode;
   pacerUnit: PacerUnit;
   traceRailSide: 'right' | 'left';
+  traceLayout: 'page' | 'scroll';
   progressUnit: ProgressUnit;
   lastBookId: string | null | undefined;
   onboardingCompleted: boolean;
@@ -40,6 +41,7 @@ interface SettingsState {
   setReadingMode: (mode: ReadingMode) => void;
   setPacerUnit: (unit: PacerUnit) => void;
   setTraceRailSide: (side: 'right' | 'left') => void;
+  setTraceLayout: (layout: 'page' | 'scroll') => void;
   setProgressUnit: (unit: ProgressUnit) => void;
   setLastBookId: (id: string | null) => void;
   setOnboardingCompleted: (completed: boolean) => void;
@@ -69,6 +71,7 @@ export const useSettingsStore = create<SettingsState>()(
       readingMode: 'rsvp',
       pacerUnit: 'line',
       traceRailSide: 'right',
+      traceLayout: 'page',
       // Pages by default: "I read 30 pages" is how people describe a
       // sitting, and it is the number that means the same thing whatever
       // speed you happen to be reading at.
@@ -95,6 +98,7 @@ export const useSettingsStore = create<SettingsState>()(
       setReadingMode: (mode) => set({ readingMode: mode }),
       setPacerUnit: (unit) => set({ pacerUnit: unit }),
       setTraceRailSide: (side) => set({ traceRailSide: side }),
+      setTraceLayout: (layout) => set({ traceLayout: layout }),
       setProgressUnit: (unit) => set({ progressUnit: unit }),
       setLastBookId: (id) => set({ lastBookId: id }),
       setOnboardingCompleted: (completed) => set({ onboardingCompleted: completed }),
