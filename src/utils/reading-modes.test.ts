@@ -3,12 +3,14 @@ import type { WordData } from './text-processing';
 import {
   applyStepHysteresis,
   buildPhraseChunks,
+  buildWordTraceUnits,
   computeLineRailTarget,
   computeRailTarget,
   EMPTY_TRACE_PACE_STATE,
   findVisualLineIndex,
   getRsvpContextWindow,
   getSentenceBounds,
+  isPunctuationOnlyToken,
   recordTracePaceStep,
 } from './reading-modes';
 
@@ -152,6 +154,70 @@ describe('buildPhraseChunks', () => {
       { start: 2, end: 3 },
       { start: 4, end: 5 },
       { start: 6, end: 8 },
+    ]);
+  });
+
+  it('keeps ellipses and dashes attached without consuming phrase word budget', () => {
+    const w = (text: string, extra: Partial<WordData> = {}): WordData => ({
+      text,
+      isParagraphStart: false,
+      isSentenceStart: false,
+      ...extra,
+    });
+    const words: WordData[] = [
+      w('Wait', { isParagraphStart: true, isSentenceStart: true }),
+      w('...', { glueLeft: true }),
+      w('what', { glueLeft: true }),
+      w('is'),
+      w('this', { glueLeft: false }),
+      w('—', { glueLeft: true }),
+      w('really?', { glueLeft: true }),
+    ];
+    // 5 real words (Wait..., what, is, this—, really? -> 3 + 2)
+    expect(buildPhraseChunks(words, [{ start: 0, end: 6 }])).toEqual([
+      { start: 0, end: 3 }, // Wait... what is
+      { start: 4, end: 6 }, // this— really?
+    ]);
+  });
+});
+
+describe('buildWordTraceUnits and isPunctuationOnlyToken', () => {
+  const w = (text: string, extra: Partial<WordData> = {}): WordData => ({
+    text,
+    isParagraphStart: false,
+    isSentenceStart: false,
+    ...extra,
+  });
+
+  it('identifies punctuation-only tokens and ignores images/dividers', () => {
+    expect(isPunctuationOnlyToken(w('...'))).toBe(true);
+    expect(isPunctuationOnlyToken(w('…'))).toBe(true);
+    expect(isPunctuationOnlyToken(w('—'))).toBe(true);
+    expect(isPunctuationOnlyToken(w('”'))).toBe(true);
+    expect(isPunctuationOnlyToken(w('word'))).toBe(false);
+    expect(isPunctuationOnlyToken(w('123'))).toBe(false);
+    expect(isPunctuationOnlyToken(w('', { isImage: true }))).toBe(false);
+    expect(isPunctuationOnlyToken(w('***', { isDivider: true }))).toBe(false);
+  });
+
+  it('groups ellipses, dashes, closing quotes, and glued hyphenated halves with their word', () => {
+    const words: WordData[] = [
+      w('“', { isParagraphStart: true, isSentenceStart: true }),
+      w('Wait'),
+      w('...', { glueLeft: true }),
+      w('”', { glueLeft: true }),
+      w('well-', { glueLeft: false }),
+      w('known', { glueLeft: true }),
+      w('fact'),
+      w('—', { glueLeft: true }),
+      w('yes', { glueLeft: true }),
+      w('…', { glueLeft: true }),
+    ];
+    expect(buildWordTraceUnits(words, 0, words.length)).toEqual([
+      { start: 0, end: 3 }, // “Wait...”
+      { start: 4, end: 5 }, // well-known
+      { start: 6, end: 7 }, // fact—
+      { start: 8, end: 9 }, // yes…
     ]);
   });
 });

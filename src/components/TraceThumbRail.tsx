@@ -110,7 +110,7 @@ export function TraceThumbRail({
       hideWpmTimerRef.current = null;
     }
 
-    const maxStepWords = unit === 'word' ? 2 : unit === 'phrase' ? 6 : 25;
+    const maxStepWords = unit === 'word' ? 4 : unit === 'phrase' ? 6 : 25;
 
     const nextState = recordTracePaceStep(paceStateRef.current, Date.now(), dWords, {
       maxStepWords,
@@ -137,7 +137,7 @@ export function TraceThumbRail({
     };
   }, []);
 
-  const useChunkMode = (unit === 'line' || unit === 'phrase') && stepUnits.length > 0;
+  const useChunkMode = stepUnits.length > 0;
   const activeUnitIdx = useChunkMode ? findVisualLineIndex(stepUnits, currentIndex) : -1;
 
   const pageFraction = useChunkMode
@@ -254,7 +254,7 @@ export function TraceThumbRail({
     const scrubDeltaY = e.clientY - drag.startY;
 
     if (useChunkMode) {
-      const pxPerStep = unit === 'line' ? PX_PER_LINE : PX_PER_PHRASE;
+      const pxPerStep = unit === 'line' ? PX_PER_LINE : unit === 'phrase' ? PX_PER_PHRASE : PX_PER_WORD;
       const result = computeLineRailTarget(
         drag.startUnitIdx,
         scrubDeltaY,

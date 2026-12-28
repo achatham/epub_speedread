@@ -375,9 +375,100 @@ export function computeLineRailTarget(
 }
 
 /**
+ * True when a token contains no letters or digits (e.g. `...`, `…`, `—`, `–`,
+ * lone quotes/brackets, or detached punctuation). Images and dividers return false.
+ */
+export function isPunctuationOnlyToken(word: WordData | undefined): boolean {
+  if (!word || word.isImage || word.isDivider) return false;
+  return !/[\p{L}\p{N}]/u.test(word.text);
+}
+
+/**
+ * Groups page tokens into natural word-level Trace/Spotlight units without
+ * mutating the underlying RSVP `words[]` array:
+ * - Ellipses (`...`, `…`), em/en dashes (`—`, `–`), and lone closing quotes or
+ *   punctuation attach to the preceding word (or following word at paragraph start).
+ * - Glued hyphenated word halves (`well-` + `known`) merge into one highlight unit.
+ */
+export function buildWordTraceUnits(
+  words: readonly WordData[],
+  start: number,
+  end: number
+): { start: number; end: number }[] {
+  const clampedStart = Math.max(0, start);
+  const clampedEnd = Math.min(words.length, end);
+  if (clampedStart >= clampedEnd) return [];
+
+  const units: { start: number; end: number }[] = [];
+  let leadingPunctStart: number | null = null;
+
+  for (let i = clampedStart; i < clampedEnd; i++) {
+    const w = words[i];
+    if (!w || w.isImage || w.isDivider) {
+      if (leadingPunctStart !== null) {
+        units.push({ start: leadingPunctStart, end: i - 1 });
+        leadingPunctStart = null;
+      }
+      units.push({ start: i, end: i });
+      continue;
+    }
+
+    if (isPunctuationOnlyToken(w)) {
+      const prev = units.length > 0 ? units[units.length - 1] : null;
+      const prevWord = prev ? words[prev.end] : undefined;
+      const canAttachBack =
+        prev !== null &&
+        !w.isParagraphStart &&
+        leadingPunctStart === null &&
+        prevWord !== undefined &&
+        !prevWord.isImage &&
+        !prevWord.isDivider;
+
+      if (canAttachBack) {
+        prev.end = i;
+      } else if (leadingPunctStart === null) {
+        leadingPunctStart = i;
+      }
+      continue;
+    }
+
+    if (leadingPunctStart !== null) {
+      units.push({ start: leadingPunctStart, end: i });
+      leadingPunctStart = null;
+      continue;
+    }
+
+    const prev = units.length > 0 ? units[units.length - 1] : null;
+    const prevWord = prev ? words[prev.end] : undefined;
+    const isHyphenContinuation =
+      prev !== null &&
+      w.glueLeft === true &&
+      !w.isParagraphStart &&
+      prevWord !== undefined &&
+      !prevWord.isImage &&
+      !prevWord.isDivider &&
+      prevWord.text.endsWith('-');
+
+    if (isHyphenContinuation) {
+      prev.end = i;
+    } else {
+      units.push({ start: i, end: i });
+    }
+  }
+
+  if (leadingPunctStart !== null) {
+    units.push({ start: leadingPunctStart, end: clampedEnd - 1 });
+  }
+
+  return units;
+}
+
+/**
  * Splits each visual line into natural 2–3 word phrase chunks while respecting
  * sentence, paragraph, and image/divider boundaries. Balances 4-word runs as
- * 2+2 instead of 3+1 to avoid awkward single-word orphans.
+ * 2+2 instead of 3+1 to avoid awkward single-word orphans. Punctuation-only
+ * tokens (ellipses, dashes, lone quotes) and hyphenated continuations stay
+ * attached to their neighboring word and do not consume the phrase word budget.
  */
 export function buildPhraseChunks(
   words: readonly WordData[],
@@ -409,15 +500,16 @@ export function buildPhraseChunks(
         runEnd += 1;
       }
 
-      let cursor = i;
-      while (cursor <= runEnd) {
-        const remaining = runEnd - cursor + 1;
+      const units = buildWordTraceUnits(words, i, runEnd + 1);
+      let cursor = 0;
+      while (cursor < units.length) {
+        const remaining = units.length - cursor;
         const size = remaining <= step
           ? remaining
           : remaining === step + 1
             ? Math.ceil(remaining / 2)
             : step;
-        chunks.push({ start: cursor, end: cursor + size - 1 });
+        chunks.push({ start: units[cursor].start, end: units[cursor + size - 1].end });
         cursor += size;
       }
 

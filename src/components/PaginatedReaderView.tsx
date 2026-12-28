@@ -15,6 +15,7 @@ import { useSettingsStore } from '../stores/useSettingsStore';
 import { useReaderStore } from '../stores/useReaderStore';
 import {
   buildPhraseChunks,
+  buildWordTraceUnits,
   findVisualLineIndex,
   findWordIndexAtPoint,
   getRsvpContextWindow,
@@ -269,10 +270,17 @@ export function PaginatedReaderView({
 
   const isPacerActive = isSpotlightPlaying || isTraceMode;
 
+  const isWordMode = !isLineMode && !isPhraseMode && (isSpotlightMode || isTraceMode);
+
   const phraseChunks = useMemo(() => {
     if (!isPhraseMode || visualLines.length === 0) return [];
     return buildPhraseChunks(words, visualLines);
   }, [isPhraseMode, visualLines, words]);
+
+  const wordTraceUnits = useMemo(() => {
+    if (!isWordMode) return [];
+    return buildWordTraceUnits(words, renderStart, pageEndIndex ?? renderEnd);
+  }, [isWordMode, words, renderStart, pageEndIndex, renderEnd]);
 
   const activeLine = useMemo<VisualLine | null>(() => {
     if (!isLineMode || !isPacerActive || visualLines.length === 0) return null;
@@ -281,10 +289,12 @@ export function PaginatedReaderView({
   }, [isLineMode, isPacerActive, visualLines, currentIndex]);
 
   const activePhrase = useMemo<SentenceBounds | null>(() => {
-    if (!isPhraseMode || !isPacerActive || phraseChunks.length === 0) return null;
-    const idx = findVisualLineIndex(phraseChunks, currentIndex);
-    return idx >= 0 ? phraseChunks[idx] : null;
-  }, [isPhraseMode, isPacerActive, phraseChunks, currentIndex]);
+    if (!isPacerActive) return null;
+    const chunks = isPhraseMode ? phraseChunks : isWordMode ? wordTraceUnits : null;
+    if (!chunks || chunks.length === 0) return null;
+    const idx = findVisualLineIndex(chunks, currentIndex);
+    return idx >= 0 ? chunks[idx] : null;
+  }, [isPhraseMode, isWordMode, isPacerActive, phraseChunks, wordTraceUnits, currentIndex]);
 
   const activeSpotlightBounds = useMemo<SentenceBounds | undefined>(() => {
     if (!isPacerActive) return undefined;
@@ -405,15 +415,15 @@ export function PaginatedReaderView({
   );
 
   const traceStepUnits = useMemo(
-    () => (isLineMode ? visualLines : isPhraseMode ? phraseChunks : []),
-    [isLineMode, isPhraseMode, visualLines, phraseChunks],
+    () => (isLineMode ? visualLines : isPhraseMode ? phraseChunks : wordTraceUnits),
+    [isLineMode, isPhraseMode, visualLines, phraseChunks, wordTraceUnits],
   );
 
   const canGoNextPage = !(pageEndIndex !== null && pageEndIndex >= words.length);
   const pageWordEnd = pageEndIndex ?? renderEnd;
 
   const stepTraceForward = useCallback(() => {
-    if ((pacerUnit === 'line' || pacerUnit === 'phrase') && traceStepUnits.length > 0) {
+    if (traceStepUnits.length > 0) {
       const idx = findVisualLineIndex(traceStepUnits, currentIndex);
       if (idx >= 0 && idx < traceStepUnits.length - 1) {
         setCurrentIndex(traceStepUnits[idx + 1].start);
@@ -430,10 +440,10 @@ export function PaginatedReaderView({
     } else if (canGoNextPage) {
       navigateNextPage();
     }
-  }, [pacerUnit, traceStepUnits, currentIndex, renderStart, pageWordEnd, canGoNextPage, setCurrentIndex, setPickedIndex, navigateNextPage]);
+  }, [traceStepUnits, currentIndex, renderStart, pageWordEnd, canGoNextPage, setCurrentIndex, setPickedIndex, navigateNextPage]);
 
   const stepTraceBackward = useCallback(() => {
-    if ((pacerUnit === 'line' || pacerUnit === 'phrase') && traceStepUnits.length > 0) {
+    if (traceStepUnits.length > 0) {
       const idx = findVisualLineIndex(traceStepUnits, currentIndex);
       if (idx > 0) {
         setCurrentIndex(traceStepUnits[idx - 1].start);
@@ -449,7 +459,7 @@ export function PaginatedReaderView({
     } else if (canGoPrev) {
       navigatePrevPage();
     }
-  }, [pacerUnit, traceStepUnits, currentIndex, renderStart, canGoPrev, setCurrentIndex, setPickedIndex, navigatePrevPage]);
+  }, [traceStepUnits, currentIndex, renderStart, canGoPrev, setCurrentIndex, setPickedIndex, navigatePrevPage]);
 
   const rsvpPeekContext = useMemo(() => {
     if (!isRsvpPlaying || (!isHoldPaused && !isTargetPaused) || isChapterBreak || words[currentIndex]?.isImage) {
