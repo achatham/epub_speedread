@@ -1,0 +1,567 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Video,
+  Square,
+  Upload,
+  X,
+  Trash2,
+  Copy,
+  Check,
+  Download,
+  ExternalLink,
+  Activity,
+  Loader2,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import { useUIStore } from '../stores/useUIStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
+import { useReaderStore } from '../stores/useReaderStore';
+import type { FirestoreStorage, RecordingRecord } from '../utils/storage';
+import {
+  startTelemetryCollection,
+  stopTelemetryCollection,
+  type RecordingTelemetry,
+} from '../utils/recording-telemetry';
+
+interface VideoRecorderModalProps {
+  user: User | null | undefined;
+  storageProvider: FirestoreStorage | null;
+}
+
+interface PendingRecording {
+  blob: Blob;
+  previewUrl: string;
+  mimeType: string;
+  durationMs?: number;
+  telemetry?: RecordingTelemetry | null;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function pickSupportedMimeType(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return 'video/webm';
+  }
+  const candidates = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4',
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
+}
+
+export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, storageProvider }) => {
+  const isOpen = useUIStore((s) => s.isRecordingsOpen);
+  const setIsOpen = useUIStore((s) => s.setIsRecordingsOpen);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [pending, setPending] = useState<PendingRecording | null>(null);
+  const [note, setNote] = useState('');
+  const [isUploading, setIsUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [recordings, setRecordings] = useState<RecordingRecord[]>([]);
+  const [isLoadingList, setIsLoadingList] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const startedAtRef = useRef<number>(0);
+  const timerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRef = useRef<PendingRecording | null>(null);
+
+  useEffect(() => {
+    pendingRef.current = pending;
+  }, [pending]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingRef.current?.previewUrl) {
+        URL.revokeObjectURL(pendingRef.current.previewUrl);
+      }
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+      }
+    };
+  }, []);
+
+  const supportsScreenRecording =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
+    typeof MediaRecorder !== 'undefined';
+
+  const loadRecordings = useCallback(async () => {
+    if (!storageProvider || !user) return;
+    setIsLoadingList(true);
+    try {
+      const list = await storageProvider.getRecordings();
+      setRecordings(list);
+    } catch (e) {
+      console.error('Failed to load recordings', e);
+      setError('Failed to load uploaded recordings.');
+    } finally {
+      setIsLoadingList(false);
+    }
+  }, [storageProvider, user]);
+
+  useEffect(() => {
+    if (isOpen && storageProvider && user) {
+      loadRecordings();
+    }
+  }, [isOpen, storageProvider, user, loadRecordings]);
+
+  const stopRecording = useCallback(() => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const startRecording = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      streamRef.current = stream;
+      chunksRef.current = [];
+
+      const mimeType = pickSupportedMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      const settings = useSettingsStore.getState();
+      const reader = useReaderStore.getState();
+      startTelemetryCollection({
+        readingMode: settings.readingMode,
+        pacerUnit: settings.pacerUnit,
+        wpm: settings.wpm,
+        theme: settings.theme,
+        fontFamily: settings.fontFamily,
+        paginatedFontSize: settings.paginatedFontSize,
+        rsvpSettings: settings.rsvpSettings,
+        bookId: reader.currentBookId,
+        bookTitle: reader.bookTitle,
+        totalWords: reader.words.length,
+        startIndex: reader.currentIndex,
+      });
+
+      startedAtRef.current = Date.now();
+      setElapsedMs(0);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const telemetry = stopTelemetryCollection();
+        const durationMs = Date.now() - startedAtRef.current;
+        const resolvedMime = recorder.mimeType || mimeType || 'video/webm';
+        const blob = new Blob(chunksRef.current, { type: resolvedMime });
+        chunksRef.current = [];
+        mediaRecorderRef.current = null;
+
+        if (pendingRef.current?.previewUrl) {
+          URL.revokeObjectURL(pendingRef.current.previewUrl);
+        }
+
+        if (blob.size > 0) {
+          const previewUrl = URL.createObjectURL(blob);
+          setPending({
+            blob,
+            previewUrl,
+            mimeType: resolvedMime,
+            durationMs,
+            telemetry,
+          });
+        }
+        setIsRecording(false);
+        setIsOpen(true);
+      };
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.addEventListener('ended', () => {
+          stopRecording();
+        });
+      }
+
+      recorder.start(250);
+      setIsRecording(true);
+      setIsOpen(false);
+      timerRef.current = window.setInterval(() => {
+        setElapsedMs(Date.now() - startedAtRef.current);
+      }, 250);
+    } catch (e) {
+      stopTelemetryCollection();
+      const err = e as Error;
+      if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+        setError(`Could not start screen recording: ${err?.message || 'Unknown error'}`);
+      }
+      setIsRecording(false);
+    }
+  };
+
+  const handleFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    if (pendingRef.current?.previewUrl) {
+      URL.revokeObjectURL(pendingRef.current.previewUrl);
+    }
+    const previewUrl = URL.createObjectURL(file);
+    setPending({
+      blob: file,
+      previewUrl,
+      mimeType: file.type || 'video/mp4',
+    });
+  };
+
+  const handleDiscard = () => {
+    if (pending?.previewUrl) {
+      URL.revokeObjectURL(pending.previewUrl);
+    }
+    setPending(null);
+    setNote('');
+    setError(null);
+  };
+
+  const handleDownloadPendingVideo = () => {
+    if (!pending) return;
+    const a = document.createElement('a');
+    a.href = pending.previewUrl;
+    const ext = pending.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    a.download = `reading-recording-${Date.now()}.${ext}`;
+    a.click();
+  };
+
+  const handleDownloadPendingTelemetry = () => {
+    if (!pending?.telemetry) return;
+    const blob = new Blob([JSON.stringify(pending.telemetry, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `reading-telemetry-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleUpload = async () => {
+    if (!pending || !storageProvider || !user) return;
+    setIsUploading(true);
+    setError(null);
+    try {
+      const record = await storageProvider.uploadRecording(pending.blob, {
+        mimeType: pending.mimeType,
+        durationMs: pending.durationMs,
+        note,
+        ...(pending.telemetry ? { telemetry: { ...pending.telemetry } } : {}),
+      });
+      setRecordings((prev) => [record, ...prev]);
+      handleDiscard();
+    } catch (e) {
+      const err = e as Error;
+      console.error('Upload failed', err);
+      setError(`Upload failed: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleDelete = async (rec: RecordingRecord) => {
+    if (!storageProvider) return;
+    try {
+      await storageProvider.deleteRecording(rec.id, rec.storagePath, rec.telemetryStoragePath);
+      setRecordings((prev) => prev.filter((r) => r.id !== rec.id));
+    } catch (e) {
+      console.error('Failed to delete recording', e);
+      setError('Failed to delete recording.');
+    }
+  };
+
+  const handleCopy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch {
+      setError('Could not copy to clipboard.');
+    }
+  };
+
+  // Floating unobtrusive indicator while recording so the user can read uninterrupted.
+  const floatingPill = isRecording ? (
+    <div
+      data-testid="recording-pill"
+      className="fixed top-4 right-4 z-[9999] flex items-center gap-2.5 bg-zinc-900/90 text-white px-3.5 py-2 rounded-full shadow-lg border border-red-500/40 backdrop-blur-sm text-xs font-medium"
+    >
+      <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
+      <span className="font-mono tabular-nums">{formatDuration(elapsedMs)}</span>
+      <button
+        onClick={stopRecording}
+        className="flex items-center gap-1 bg-red-600 hover:bg-red-700 text-white px-2.5 py-1 rounded-full transition-colors"
+      >
+        <Square size={10} fill="currentColor" />
+        Stop
+      </button>
+    </div>
+  ) : null;
+
+  if (!isOpen) {
+    return floatingPill;
+  }
+
+  return (
+    <>
+      {floatingPill}
+      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[110] p-4 text-zinc-900 dark:text-zinc-100">
+        <div className="bg-white dark:bg-zinc-900 p-6 rounded-xl w-full max-w-lg shadow-2xl border border-zinc-200 dark:border-zinc-800 max-h-[90vh] overflow-y-auto space-y-5">
+          <div className="flex justify-between items-center">
+            <h2 className="text-lg font-semibold flex items-center gap-2">
+              <Video size={18} />
+              Record &amp; Upload Video
+            </h2>
+            <button onClick={() => setIsOpen(false)} className="opacity-50 hover:opacity-100">
+              <X size={22} />
+            </button>
+          </div>
+
+          <p className="text-xs opacity-70 leading-relaxed">
+            Record your screen while reading (captures timing drift, dropped frames, long tasks,
+            layout shifts, and console logs alongside the video) or upload an existing video file
+            from your device.
+          </p>
+
+          {error && (
+            <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-xs">
+              {error}
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {supportsScreenRecording && (
+              <button
+                onClick={startRecording}
+                disabled={isRecording || isUploading}
+                className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors"
+              >
+                <Video size={16} />
+                Record Screen
+              </button>
+            )}
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isUploading}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors"
+            >
+              <Upload size={16} />
+              Upload Video File
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={handleFilePicked}
+            />
+          </div>
+
+          {/* Pending recording preview */}
+          {pending && (
+            <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50 space-y-3">
+              <video
+                src={pending.previewUrl}
+                controls
+                playsInline
+                className="w-full max-h-60 rounded-lg bg-black"
+              />
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] opacity-70 font-mono">
+                <span>{formatBytes(pending.blob.size)}</span>
+                {pending.durationMs !== undefined && <span>{formatDuration(pending.durationMs)}</span>}
+                <span>{pending.mimeType.split(';')[0]}</span>
+              </div>
+
+              {pending.telemetry && (
+                <div className="p-2.5 rounded border border-amber-500/30 bg-amber-500/10 text-[11px] space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                    <Activity size={13} />
+                    Captured Stutter Telemetry
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono opacity-85">
+                    <span>Ticks: {pending.telemetry.summary.tickCount}</span>
+                    <span>Late &ge;20ms: {pending.telemetry.summary.lateTicksOver20ms}</span>
+                    <span>Max drift: {pending.telemetry.summary.maxDriftMs}ms</span>
+                    <span>p95 drift: {pending.telemetry.summary.p95DriftMs}ms</span>
+                    <span>Frames &ge;50ms: {pending.telemetry.summary.framesOver50ms}</span>
+                    <span>Max frame: {pending.telemetry.summary.maxFrameMs}ms</span>
+                    <span>Long tasks: {pending.telemetry.summary.longTaskCount}</span>
+                    <span>Layout shifts: {pending.telemetry.summary.layoutShiftCount}</span>
+                  </div>
+                </div>
+              )}
+
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Optional note (e.g. stutter at chapter turn, spotlight phrase mode)"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-400"
+              />
+
+              {!user && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                  Sign in via Settings to upload to cloud storage. You can still download locally.
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {user && storageProvider && (
+                  <button
+                    onClick={handleUpload}
+                    disabled={isUploading}
+                    className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+                  >
+                    {isUploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                    {isUploading ? 'Uploading...' : pending.telemetry ? 'Upload Video + Telemetry' : 'Upload Video'}
+                  </button>
+                )}
+                <button
+                  onClick={handleDownloadPendingVideo}
+                  className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Download size={13} />
+                  Video
+                </button>
+                {pending.telemetry && (
+                  <button
+                    onClick={handleDownloadPendingTelemetry}
+                    className="flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <Download size={13} />
+                    JSON
+                  </button>
+                )}
+                <button
+                  onClick={handleDiscard}
+                  disabled={isUploading}
+                  className="px-3 py-2 text-xs font-medium rounded-lg text-red-600 dark:text-red-400 hover:bg-red-500/10"
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Uploaded recordings list */}
+          {user && storageProvider && (
+            <div className="space-y-2.5 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold uppercase tracking-wider opacity-60">
+                  Uploaded Recordings
+                </h3>
+                {isLoadingList && <Loader2 size={12} className="animate-spin opacity-50" />}
+              </div>
+
+              {recordings.length === 0 && !isLoadingList ? (
+                <p className="text-xs opacity-50">No recordings uploaded yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {recordings.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5"
+                    >
+                      <div className="flex justify-between items-start gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">
+                            {rec.note || new Date(rec.createdAt).toLocaleString()}
+                          </div>
+                          <div className="text-[10px] opacity-60 font-mono flex flex-wrap gap-x-2">
+                            {rec.note && <span>{new Date(rec.createdAt).toLocaleString()}</span>}
+                            <span>{formatBytes(rec.sizeBytes)}</span>
+                            {rec.durationMs !== undefined && <span>{formatDuration(rec.durationMs)}</span>}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleDelete(rec)}
+                          title="Delete recording"
+                          className="p-1 opacity-50 hover:opacity-100 hover:text-red-500"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+
+                      {rec.telemetrySummary && (
+                        <div className="text-[10px] font-mono opacity-75 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                          <span>ticks:{rec.telemetrySummary.tickCount}</span>
+                          <span>maxDrift:{rec.telemetrySummary.maxDriftMs}ms</span>
+                          <span>frames&ge;50ms:{rec.telemetrySummary.framesOver50ms}</span>
+                          <span>longTasks:{rec.telemetrySummary.longTaskCount}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        <button
+                          onClick={() => handleCopy(`v-${rec.id}`, rec.url)}
+                          className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                        >
+                          {copiedKey === `v-${rec.id}` ? <Check size={11} /> : <Copy size={11} />}
+                          {copiedKey === `v-${rec.id}` ? 'Copied' : 'Copy Video URL'}
+                        </button>
+                        <a
+                          href={rec.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                        >
+                          <ExternalLink size={11} />
+                          Open
+                        </a>
+                        {rec.telemetryUrl && (
+                          <button
+                            onClick={() => handleCopy(`t-${rec.id}`, rec.telemetryUrl!)}
+                            className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                          >
+                            {copiedKey === `t-${rec.id}` ? <Check size={11} /> : <Copy size={11} />}
+                            {copiedKey === `t-${rec.id}` ? 'Copied' : 'Copy Telemetry URL'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+};

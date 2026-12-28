@@ -51,6 +51,18 @@ const MOCK_STORAGE = {
     getChapterAudio: async () => null,
     saveChapterAudio: async () => { },
     getIllustrations: async () => [],
+    getRecordings: async () => [],
+    uploadRecording: async (blob: Blob, options: { mimeType?: string; durationMs?: number; note?: string } = {}) => ({
+        id: 'mock-recording-' + Date.now(),
+        url: 'https://example.com/mock-recording.webm',
+        storagePath: 'users/mock-user/recordings/mock.webm',
+        mimeType: options.mimeType || blob.type || 'video/webm',
+        sizeBytes: blob.size,
+        durationMs: options.durationMs,
+        note: options.note,
+        createdAt: Date.now(),
+    }),
+    deleteRecording: async () => { },
     deleteBook: async (id: string) => {
         mockBooksList = mockBooksList.filter(b => b.id !== id);
         delete mockFiles[id];

@@ -94,6 +94,31 @@ export interface IllustrationRecord {
   wordIndex: number;
 }
 
+export interface RecordingRecord {
+  id: string;
+  url: string;
+  storagePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationMs?: number;
+  note?: string;
+  createdAt: number;
+  telemetryUrl?: string;
+  telemetryStoragePath?: string;
+  telemetrySummary?: {
+    tickCount: number;
+    maxDriftMs: number;
+    p95DriftMs: number;
+    lateTicksOver20ms: number;
+    frameCount: number;
+    maxFrameMs: number;
+    framesOver50ms: number;
+    longTaskCount: number;
+    maxLongTaskMs: number;
+    layoutShiftCount: number;
+  };
+}
+
 export type SessionType = 'reading' | 'listening' | 'rsvp' | 'paginated' | 'spotlight' | 'trace';
 
 export interface ReadingSession {
@@ -124,6 +149,17 @@ export interface ParsedBookCacheEntry {
 }
 
 export const PARSED_BOOK_CACHE_VERSION = 2;
+
+export function mimeTypeToVideoExtension(mimeType: string): string {
+  const base = mimeType.split(';')[0].trim().toLowerCase();
+  if (base === 'video/mp4') return 'mp4';
+  if (base === 'video/quicktime') return 'mov';
+  if (base === 'video/x-matroska' || base === 'video/mkv') return 'mkv';
+  if (base === 'video/ogg') return 'ogv';
+  if (base === 'video/avi' || base === 'video/x-msvideo') return 'avi';
+  if (base === 'video/3gpp') return '3gp';
+  return 'webm';
+}
 
 export interface StartupTimingEntry {
   event: string;
@@ -321,6 +357,10 @@ export class FirestoreStorage {
 
   private get sessionsCollection() {
     return collection(this.userDocRef, 'sessions');
+  }
+
+  private get recordingsCollection() {
+    return collection(this.userDocRef, 'recordings');
   }
 
   private get aggregatedSessionsCollection() {
@@ -737,6 +777,84 @@ export class FirestoreStorage {
     const q = query(illustrationsColl, orderBy('createdAt', 'desc'));
     const snapshot = await getDocs(q);
     return snapshot.docs.map(d => d.data() as IllustrationRecord);
+  }
+
+  async uploadRecording(
+    blob: Blob,
+    options: {
+      mimeType?: string;
+      durationMs?: number;
+      note?: string;
+      telemetry?: {
+        summary: RecordingRecord['telemetrySummary'];
+        [key: string]: unknown;
+      };
+    } = {}
+  ): Promise<RecordingRecord> {
+    if (!firebaseStorage) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const id = crypto.randomUUID();
+    const createdAt = Date.now();
+    const mimeType = options.mimeType || blob.type || 'video/webm';
+    const ext = mimeTypeToVideoExtension(mimeType);
+    const storagePath = `users/${this.userId}/recordings/${id}.${ext}`;
+    const storageRef = ref(firebaseStorage, storagePath);
+
+    await uploadBytes(storageRef, blob, { contentType: mimeType });
+    const url = await getDownloadURL(storageRef);
+
+    let telemetryUrl: string | undefined;
+    let telemetryStoragePath: string | undefined;
+    if (options.telemetry) {
+      telemetryStoragePath = `users/${this.userId}/recordings/${id}-telemetry.json`;
+      const telemetryRef = ref(firebaseStorage, telemetryStoragePath);
+      const telemetryBlob = new Blob([JSON.stringify(options.telemetry, null, 2)], { type: 'application/json' });
+      await uploadBytes(telemetryRef, telemetryBlob, { contentType: 'application/json' });
+      telemetryUrl = await getDownloadURL(telemetryRef);
+    }
+
+    const record: RecordingRecord = {
+      id,
+      url,
+      storagePath,
+      mimeType,
+      sizeBytes: blob.size,
+      createdAt,
+      ...(options.durationMs !== undefined ? { durationMs: options.durationMs } : {}),
+      ...(options.note?.trim() ? { note: options.note.trim() } : {}),
+      ...(telemetryUrl ? { telemetryUrl } : {}),
+      ...(telemetryStoragePath ? { telemetryStoragePath } : {}),
+      ...(options.telemetry?.summary ? { telemetrySummary: options.telemetry.summary } : {}),
+    };
+
+    await setDoc(doc(this.recordingsCollection, id), record);
+    return record;
+  }
+
+  async getRecordings(): Promise<RecordingRecord[]> {
+    const q = query(this.recordingsCollection, orderBy('createdAt', 'desc'));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map(d => d.data() as RecordingRecord);
+  }
+
+  async deleteRecording(id: string, storagePath: string, telemetryStoragePath?: string): Promise<void> {
+    await deleteDoc(doc(this.recordingsCollection, id));
+    if (firebaseStorage && storagePath) {
+      try {
+        await deleteObject(ref(firebaseStorage, storagePath));
+      } catch (e) {
+        console.warn('Failed to delete recording file from storage', e);
+      }
+    }
+    if (firebaseStorage && telemetryStoragePath) {
+      try {
+        await deleteObject(ref(firebaseStorage, telemetryStoragePath));
+      } catch (e) {
+        console.warn('Failed to delete recording telemetry from storage', e);
+      }
+    }
   }
 
   async logReadingSession(sessionData: Omit<ReadingSession, 'id'>): Promise<void> {

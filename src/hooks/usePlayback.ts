@@ -6,6 +6,7 @@ import { buildPhraseChunks, findVisualLineIndex } from '../utils/reading-modes';
 import { AudioBookPlayer } from '../utils/AudioBookPlayer';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import { isTelemetryRecording, recordPlaybackTick } from '../utils/recording-telemetry';
 
 export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlayer | null>) {
     const { 
@@ -116,6 +117,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
 
             let interval: number;
             let callback: () => void;
+            let effectiveWpmForTick = wpm * rsvpSettings.vanityWpmRatio;
 
             if (isChapterBreak) {
                 interval = rsvpSettings.chapterBreakDelay;
@@ -130,6 +132,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                         effectiveWpm = (wpm * rsvpSettings.vanityWpmRatio) * (0.5 + 0.5 * progress);
                     }
                 }
+                effectiveWpmForTick = effectiveWpm;
 
                 const wordIntervalAt = (idx: number) => {
                     const item = words[idx];
@@ -188,6 +191,29 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                         callback = nextWord;
                     }
                 }
+            }
+
+            if (isTelemetryRecording()) {
+                const scheduledAt = performance.now();
+                const tickWordText = words[currentIndex]?.text || '';
+                const scheduledMs = interval;
+                const tickIndex = currentIndex;
+                const tickChapterBreak = isChapterBreak;
+                const originalCallback = callback;
+                callback = () => {
+                    recordPlaybackTick({
+                        wordIndex: tickIndex,
+                        wordText: tickWordText,
+                        readingMode,
+                        pacerUnit,
+                        scheduledMs,
+                        actualMs: performance.now() - scheduledAt,
+                        isChapterBreak: tickChapterBreak,
+                        wpm,
+                        effectiveWpm: effectiveWpmForTick,
+                    });
+                    originalCallback();
+                };
             }
 
             timerRef.current = window.setTimeout(callback, interval);

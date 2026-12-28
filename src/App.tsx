@@ -7,6 +7,7 @@ import { normalizeRsvpSettings } from './utils/rsvp-settings';
 import { AuthenticatedApp } from './components/AuthenticatedApp';
 import { AboutView, AboutContent } from './components/AboutView';
 import { ConsoleLogger } from './components/ConsoleLogger';
+import { VideoRecorderModal } from './components/VideoRecorderModal';
 import { TtsDebug } from './components/TtsDebug';
 import { AppModals } from './components/AppModals';
 import { LogIn, BookOpen } from 'lucide-react';
@@ -782,6 +783,7 @@ function App() {
       />
 
       <ConsoleLogger />
+      <VideoRecorderModal user={user} storageProvider={storageProvider} />
     </>
   );
 }

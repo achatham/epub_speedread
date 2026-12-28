@@ -20,6 +20,7 @@ interface UIState {
   isOnboardingOpen: boolean;
   isBookSettingsOpen: boolean;
   isLogsOpen: boolean;
+  isRecordingsOpen: boolean;
   
   aiTab: 'ask' | 'illustrate';
   aiQuestion: string;
@@ -45,6 +46,7 @@ interface UIState {
   setIsOnboardingOpen: (open: boolean) => void;
   setIsBookSettingsOpen: (open: boolean) => void;
   setIsLogsOpen: (open: boolean) => void;
+  setIsRecordingsOpen: (open: boolean) => void;
 
   setAiTab: (tab: 'ask' | 'illustrate') => void;
   setAiQuestion: (q: string) => void;
@@ -73,6 +75,7 @@ export const useUIStore = create<UIState>((set) => ({
   isOnboardingOpen: false,
   isBookSettingsOpen: false,
   isLogsOpen: false,
+  isRecordingsOpen: false,
 
   aiTab: 'ask',
   aiQuestion: '',
@@ -98,6 +101,7 @@ export const useUIStore = create<UIState>((set) => ({
   setIsOnboardingOpen: (open) => set({ isOnboardingOpen: open }),
   setIsBookSettingsOpen: (open) => set({ isBookSettingsOpen: open }),
   setIsLogsOpen: (open) => set({ isLogsOpen: open }),
+  setIsRecordingsOpen: (open) => set({ isRecordingsOpen: open }),
 
   setAiTab: (tab) => set({ aiTab: tab }),
   setAiQuestion: (q) => set({ aiQuestion: q }),

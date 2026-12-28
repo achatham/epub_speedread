@@ -74,6 +74,7 @@ export function AppModals({
                     onSignOut={handleSignOut}
                     onSave={() => ui.setIsSettingsOpen(false)}
                     onViewLogs={() => { ui.setIsLogsOpen(true); ui.setIsSettingsOpen(false); }}
+                    onOpenRecordings={() => { ui.setIsRecordingsOpen(true); ui.setIsSettingsOpen(false); }}
                 />
             )}
 
