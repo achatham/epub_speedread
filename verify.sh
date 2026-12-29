@@ -8,7 +8,7 @@ NC='\033[0m' # No Color
 
 echo -e "${GREEN}Starting verification...${NC}"
 
-# Run independent host checks (lint, build, Vitest) concurrently to save wall-clock time.
+# Run independent host checks (lint, build, functions build, Vitest) concurrently to save wall-clock time.
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -33,7 +33,7 @@ if [ "$FAILED" -ne 0 ]; then
 fi
 echo -e "${GREEN}✓ Lint, Build, Functions Build, and Unit Tests passed.${NC}"
 
-echo "4. Running E2E Tests (Playwright in Docker against prebuilt dist/)..."
+echo "5. Running E2E Tests (Playwright in Docker against prebuilt dist/)..."
 # E2E tests run in a container (see Dockerfile / docker-compose.yml) so the
 # environment — and especially screenshot baselines — is reproducible.
 # Source and dist/ are bind-mounted, so only rebuild the image when Dockerfile
@@ -50,6 +50,17 @@ if [ -z "$IMAGE_EXISTS" ] || [ ! -f "$DEPS_HASH_FILE" ] || [ "$(cat "$DEPS_HASH_
 else
   echo "Reusing cached e2e container image (deps unchanged)."
 fi
+
+# Ensure Playwright's bind-mounted output directories exist and are writable by
+# the container's `ubuntu` user (uid 1000) regardless of host uid, and replace
+# empty root-owned dirs if Docker auto-created them during an earlier run.
+for dir in test-results playwright-report; do
+  if [ -d "$dir" ] && [ ! -w "$dir" ]; then
+    rmdir "$dir" 2>/dev/null || true
+  fi
+  mkdir -p "$dir"
+  chmod -R a+rwX "$dir" 2>/dev/null || true
+done
 
 docker compose run --rm -e PLAYWRIGHT_USE_PREVIEW=1 e2e
 
