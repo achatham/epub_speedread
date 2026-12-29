@@ -3,6 +3,7 @@ import { estimateJsonBytes, type BookRecord, type FirestoreStorage } from '../ut
 import { ref, getBytes } from 'firebase/storage';
 import { storage } from '../utils/firebase';
 import { useLibraryStore } from '../stores/useLibraryStore';
+import { useReaderStore } from '../stores/useReaderStore';
 import { forgetLocalProgress } from '../utils/progress';
 
 function estimateBooksBytes(books: BookRecord[]): number {
@@ -224,6 +225,9 @@ export function useLibrary(
         if (!storageProvider) return;
         try {
             await storageProvider.updateBookTitle(id, newTitle);
+            if (useReaderStore.getState().currentBookId === id) {
+                useReaderStore.getState().setBookTitle(newTitle);
+            }
             setLibrary(await storageProvider.getAllBooks());
         } catch (err) {
             console.error("Failed to update book title:", err);

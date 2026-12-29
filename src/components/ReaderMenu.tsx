@@ -19,14 +19,32 @@ interface ReaderMenuProps {
   activeChapterIdx: number;
 }
 
-export function ReaderMenu({
+export function ReaderMenu(props: ReaderMenuProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const theme = useSettingsStore(s => s.theme);
+
+  if (!isOpen) {
+    return (
+      <button
+        onClick={(e) => { e.stopPropagation(); setIsOpen(true); }}
+        className={props.fabClassName ?? `fixed bottom-6 right-6 z-50 p-4 rounded-full shadow-lg border transition-all pointer-events-auto ${theme === 'bedtime' ? 'bg-zinc-900 border-zinc-800 text-stone-400' : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100'} hover:scale-110 active:scale-95`}
+        title="Open Menu"
+      >
+        <Menu size={24} />
+      </button>
+    );
+  }
+
+  return <ReaderMenuPanel {...props} setIsOpen={setIsOpen} />;
+}
+
+function ReaderMenuPanel({
   onCloseBook,
   onReadChapter,
   navigate,
-  fabClassName,
   activeChapterIdx,
-}: ReaderMenuProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  setIsOpen,
+}: ReaderMenuProps & { setIsOpen: (open: boolean) => void }) {
   const [activeTab, setActiveTab] = useState<'main' | 'toc' | 'nav'>('main');
   const activeChapterRef = useRef<HTMLButtonElement>(null);
 
@@ -61,13 +79,6 @@ export function ReaderMenu({
   const formatLeft = (words: number) =>
     progressUnit === 'pages' ? formatPagesLeft(words) : formatTimeLeft(words / wpm);
 
-  // Reset to main tab when menu opens
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab('main');
-    }
-  }, [isOpen]);
-
   useEffect(() => {
     if (activeTab === 'toc' && activeChapterRef.current) {
       activeChapterRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -77,18 +88,6 @@ export function ReaderMenu({
   const menuBg = theme === 'bedtime' ? 'bg-black border-zinc-900' : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800';
   const itemHover = theme === 'bedtime' ? 'hover:bg-zinc-900' : 'hover:bg-zinc-100 dark:hover:bg-zinc-800';
   const textColor = theme === 'bedtime' ? 'text-stone-400' : 'text-zinc-900 dark:text-zinc-100';
-
-  if (!isOpen) {
-    return (
-      <button
-        onClick={(e) => { e.stopPropagation(); setIsOpen(true); }}
-        className={fabClassName ?? `fixed bottom-6 right-6 z-50 p-4 rounded-full shadow-lg border transition-all pointer-events-auto ${theme === 'bedtime' ? 'bg-zinc-900 border-zinc-800 text-stone-400' : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100'} hover:scale-110 active:scale-95`}
-        title="Open Menu"
-      >
-        <Menu size={24} />
-      </button>
-    );
-  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:justify-end p-4 pointer-events-none">

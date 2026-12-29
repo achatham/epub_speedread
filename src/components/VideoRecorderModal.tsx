@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Video,
   Square,
@@ -18,12 +18,12 @@ import { useSettingsStore } from '../stores/useSettingsStore';
 import { useReaderStore } from '../stores/useReaderStore';
 import type { FirestoreStorage, RecordingRecord } from '../utils/storage';
 import {
+  isTelemetryRecording,
   startTelemetryCollection,
   stopTelemetryCollection,
   type RecordingTelemetry,
 } from '../utils/recording-telemetry';
 import {
-  compressVideo,
   shouldCompressVideo,
   supportsClientVideoCompression,
 } from '../utils/video-compress';
@@ -121,6 +121,23 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
   useEffect(() => {
     return () => {
       compressAbortRef.current?.abort();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.ondataavailable = null;
+          mediaRecorderRef.current.onstop = null;
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore teardown errors
+        }
+      }
+      mediaRecorderRef.current = null;
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+      if (isTelemetryRecording()) {
+        stopTelemetryCollection();
+      }
       if (pendingRef.current?.previewUrl) {
         URL.revokeObjectURL(pendingRef.current.previewUrl);
       }
@@ -135,7 +152,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
     typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
     typeof MediaRecorder !== 'undefined';
 
-  const supportsCompression = supportsClientVideoCompression();
+  const supportsCompression = useMemo(() => supportsClientVideoCompression(), []);
 
   const loadRecordings = useCallback(async () => {
     if (!storageProvider || !user) return;
@@ -345,6 +362,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
           setIsCompressing(true);
           setCompressionProgress(0);
           try {
+            const { compressVideo } = await import('../utils/video-compress');
             const result = await compressVideo(pending.blob, {
               onProgress: (p) => setCompressionProgress(p),
               signal: controller.signal,

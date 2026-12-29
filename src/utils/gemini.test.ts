@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { summarizeRecent } from './gemini';
+import { askAboutBook } from './gemini';
 
 const generateContentMock = vi.fn();
 const getGenerativeModelMock = vi.fn().mockReturnValue({
@@ -22,10 +22,10 @@ describe('gemini utils', () => {
     localStorage.clear();
   });
 
-  it('summarizeRecent should return a summary', async () => {
+  it('askAboutBook should return an answer using gemini-helium', async () => {
     generateContentMock.mockResolvedValue({
       response: {
-        text: () => 'Mock summary',
+        text: () => 'Mock answer',
         usageMetadata: {
           promptTokenCount: 10,
           candidatesTokenCount: 5,
@@ -37,14 +37,14 @@ describe('gemini utils', () => {
     localStorage.setItem('gemini_api_key', 'test-key');
 
     const context = 'This is some context from a book.';
-    const summary = await summarizeRecent(context);
+    const answer = await askAboutBook('Who is this?', context);
 
-    expect(summary).toBe('Mock summary');
+    expect(answer).toBe('Mock answer');
     expect(getGenerativeModelMock).toHaveBeenCalledWith({ model: "gemini-helium" });
   });
 
-  it('summarizeRecent should handle missing API key', async () => {
-    const summary = await summarizeRecent('context');
-    expect(summary).toContain('API Key not found');
+  it('askAboutBook should handle missing API key', async () => {
+    const answer = await askAboutBook('Who is this?', 'context');
+    expect(answer).toContain('API Key not found');
   });
 });

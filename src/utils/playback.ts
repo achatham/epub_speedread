@@ -1,4 +1,5 @@
 import type { WordData } from './text-processing';
+import { findChapterBounds } from './navigation';
 
 /**
  * Finds a suitable point to rewind to when resuming playback.
@@ -12,11 +13,7 @@ export function findRewindTarget(
 ): number {
   if (words.length === 0) return currentIndex;
 
-  // Find current chapter start
-  const currentChapter = sections.reduce((prev, curr) => {
-    return (curr.startIndex <= currentIndex && curr.startIndex > prev.startIndex) ? curr : prev;
-  }, sections[0] || { startIndex: 0 });
-  const chapterStart = currentChapter.startIndex;
+  const chapterStart = findChapterBounds(sections, words.length, currentIndex).start;
 
   // Back up 10 words, but not before chapter start
   const target = Math.max(chapterStart, currentIndex - 10);

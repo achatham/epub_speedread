@@ -5,11 +5,6 @@ export const AI_QUESTIONS = {
   DRAMATIS_PERSONAE: "Give me the dramatis personae so far"
 } as const;
 
-// We pad the WPM number the user selects to create the real base WPM number
-// we use, so when we apply delays for long words and puctations, the result is
-// closer to the WPM number the user indicated.
-export const WPM_VANITY_RATIO = 1.25;
-
 export const DEFAULT_PAGINATED_FONT_SIZE = 20;
 
 /** Side margin of the page view, in px — the `px-8` the page used to hardcode. */

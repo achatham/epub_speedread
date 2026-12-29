@@ -1,30 +1,43 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 
 import { type BookRecord } from './utils/storage';
 import { processBook, analyzeRealEndOfBook } from './utils/ebook';
 import { AudioBookPlayer } from './utils/AudioBookPlayer';
 import { normalizeRsvpSettings } from './utils/rsvp-settings';
+import { DEFAULT_RSVP_SETTINGS } from './constants';
 import { AuthenticatedApp } from './components/AuthenticatedApp';
 import { AboutView, AboutContent } from './components/AboutView';
 import { ConsoleLogger } from './components/ConsoleLogger';
-import { VideoRecorderModal } from './components/VideoRecorderModal';
-import { TtsDebug } from './components/TtsDebug';
 import { AppModals } from './components/AppModals';
+import { ReaderEffects } from './components/ReaderEffects';
 import { LogIn, BookOpen } from 'lucide-react';
 import { askAboutBook, generateIllustrationPrompt, generateIllustration, suggestIllustrations } from './utils/gemini';
-import { useDeviceLogic } from './hooks/useDeviceLogic';
+import { findChapterBounds } from './utils/navigation';
 import { useAuth } from './hooks/useAuth';
 import { useSettingsSync } from './hooks/useSettings';
 import { useLibrary } from './hooks/useLibrary';
-import { usePlayback } from './hooks/usePlayback';
-import { useReadingSession } from './hooks/useReadingSession';
-import { useProgressSync } from './hooks/useProgressSync';
+import { usePlaybackControls } from './hooks/usePlayback';
 import { resolveStartPosition, forgetLocalProgress, writeLocalProgress, mergeProgress, readLocalProgress } from './utils/progress';
 
-import { useSettingsStore } from './stores/useSettingsStore';
+import { useSettingsStore, normalizeFontFamily } from './stores/useSettingsStore';
 import { useReaderStore } from './stores/useReaderStore';
 import { useLibraryStore } from './stores/useLibraryStore';
 import { useUIStore, type PendingIllustration } from './stores/useUIStore';
+
+const VideoRecorderModal = lazy(() =>
+  import('./components/VideoRecorderModal').then(m => ({ default: m.VideoRecorderModal }))
+);
+const TtsDebug = import.meta.env.DEV
+  ? lazy(() => import('./components/TtsDebug').then(m => ({ default: m.TtsDebug })))
+  : null;
+
+function revokeWordBlobUrls(words: { imageSrc?: string }[]) {
+  for (const w of words) {
+    if (w.imageSrc?.startsWith('blob:')) {
+      URL.revokeObjectURL(w.imageSrc);
+    }
+  }
+}
 
 function App() {
   // Settings Store
@@ -33,9 +46,9 @@ function App() {
   const geminiApiKey = useSettingsStore(state => state.geminiApiKey);
   const lastBookId = useSettingsStore(state => state.lastBookId);
   const ttsSpeed = useSettingsStore(state => state.ttsSpeed);
-  const rsvpSettings = useSettingsStore(state => state.rsvpSettings);
+  const vanityWpmRatio = useSettingsStore(state => state.rsvpSettings.vanityWpmRatio);
   const wpm = useSettingsStore(state => state.wpm);
-  
+
   const setOnboardingCompleted = useSettingsStore(state => state.setOnboardingCompleted);
   const setTheme = useSettingsStore(state => state.setTheme);
   const setAutoLandscape = useSettingsStore(state => state.setAutoLandscape);
@@ -49,16 +62,10 @@ function App() {
   const setReadingMode = useSettingsStore(state => state.setReadingMode);
   const setPacerUnit = useSettingsStore(state => state.setPacerUnit);
   const setProgressUnit = useSettingsStore(state => state.setProgressUnit);
+  const setApiSyncToken = useSettingsStore(state => state.setApiSyncToken);
 
-  // Reader Store
+  // Reader Store (narrow — no currentIndex/words/sections subscriptions in App)
   const currentBookId = useReaderStore(state => state.currentBookId);
-  const isPlaying = useReaderStore(state => state.isPlaying);
-  const isReadingAloud = useReaderStore(state => state.isReadingAloud);
-  const isSynthesizing = useReaderStore(state => state.isSynthesizing);
-  const currentIndex = useReaderStore(state => state.currentIndex);
-  const sections = useReaderStore(state => state.sections);
-  const words = useReaderStore(state => state.words);
-  
   const setCurrentBookId = useReaderStore(state => state.setCurrentBookId);
   const setWords = useReaderStore(state => state.setWords);
   const setSections = useReaderStore(state => state.setSections);
@@ -70,45 +77,59 @@ function App() {
   // Library Store
   const isLoadingLibrary = useLibraryStore(state => state.isLoadingLibrary);
   const library = useLibraryStore(state => state.library);
-  
   const setLibrary = useLibraryStore(state => state.setLibrary);
   const setSessions = useLibraryStore(state => state.setSessions);
 
-  // UI Store
-  const ui = useUIStore(); // UI store has few updates, keeping it simple for now, but still using its fields via ui.xxx
+  // UI Store (narrow selectors only)
+  const isStatsOpen = useUIStore(state => state.isStatsOpen);
+  const isTtsDebugOpen = useUIStore(state => state.isTtsDebugOpen);
+  const isRecordingsOpen = useUIStore(state => state.isRecordingsOpen);
+  const isAiLoading = useUIStore(state => state.isAiLoading);
+  const isIllustrationLoading = useUIStore(state => state.isIllustrationLoading);
+  const isSuggesting = useUIStore(state => state.isSuggesting);
+  const setIsTtsDebugOpen = useUIStore(state => state.setIsTtsDebugOpen);
 
   const currentBookIdRef = useRef<string | null>(null);
   const lastLoadedBookIdRef = useRef<string | null>(null);
+  const flushProgressRef = useRef<((bookId: string, index: number) => Promise<void>) | null>(null);
+  const syncedBookWpmRef = useRef<{ bookId: string; value: number } | null>(null);
+  const syncedBookVanityRef = useRef<{ bookId: string; value: number } | null>(null);
 
   useEffect(() => {
     currentBookIdRef.current = currentBookId;
   }, [currentBookId]);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [hasOpenedRecordings, setHasOpenedRecordings] = useState(false);
   const { user, setUser, storageProvider, setStorageProvider, handleSignIn, handleSignOut, isMockModeRef, MOCK_USER, MOCK_STORAGE } = useAuth();
 
   const [showAbout, setShowAbout] = useState(false);
   const [isRecomputingEnd, setIsRecomputingEnd] = useState(false);
+
+  useEffect(() => {
+    if (isRecordingsOpen) setHasOpenedRecordings(true);
+  }, [isRecordingsOpen]);
 
   // Fullscreen helper
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioPlayerRef = useRef<AudioBookPlayer | null>(null);
 
   // Synchronizers that watch Zustand stores and sync with backend
-  useSettingsSync(storageProvider, onboardingCompleted);
-  const { flushProgress } = useProgressSync(storageProvider, lastLoadedBookIdRef);
+  useSettingsSync(storageProvider, onboardingCompleted, settingsLoaded);
 
-  // Persist WPM changes per book. Only once that book has finished loading:
-  // currentBookId switches as soon as a book is picked, while the store still
-  // holds the previous book's WPM (or the default) until handleProcessBook sets
-  // the saved one. A load slower than the debounce would otherwise write that
-  // leftover value over the book's own.
+  // Persist WPM changes per book only for user edits (not initial hydration or
+  // background fresh-settings updates).
   useEffect(() => {
     if (!storageProvider || !currentBookId) return;
     if (lastLoadedBookIdRef.current !== currentBookId) return;
+    if (syncedBookWpmRef.current?.bookId === currentBookId && syncedBookWpmRef.current.value === wpm) {
+      return;
+    }
 
     const timer = setTimeout(() => {
       console.log(`[App] Persisting WPM ${wpm} for book ${currentBookId}`);
+      syncedBookWpmRef.current = { bookId: currentBookId, value: wpm };
       storageProvider.updateBookWpm(currentBookId, wpm)
         .catch(err => console.error("Failed to persist WPM:", err));
     }, 1000);
@@ -116,72 +137,72 @@ function App() {
     return () => clearTimeout(timer);
   }, [wpm, currentBookId, storageProvider]);
 
-  // Persist vanityWpmRatio changes per book (same load guard as WPM above)
+  // Persist vanityWpmRatio changes per book (same hydration guard as WPM above)
   useEffect(() => {
     if (!storageProvider || !currentBookId) return;
     if (lastLoadedBookIdRef.current !== currentBookId) return;
+    if (syncedBookVanityRef.current?.bookId === currentBookId && syncedBookVanityRef.current.value === vanityWpmRatio) {
+      return;
+    }
 
     const timer = setTimeout(() => {
-      storageProvider.updateBookStats(currentBookId, { vanityWpmRatio: rsvpSettings.vanityWpmRatio })
+      syncedBookVanityRef.current = { bookId: currentBookId, value: vanityWpmRatio };
+      storageProvider.updateBookStats(currentBookId, { vanityWpmRatio })
         .catch(err => console.error("Failed to persist vanityWpmRatio:", err));
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [rsvpSettings.vanityWpmRatio, currentBookId, storageProvider]);
+  }, [vanityWpmRatio, currentBookId, storageProvider]);
 
-  const {
-    handleSetIsPlaying,
-    navigate
-  } = usePlayback(audioPlayerRef);
+  const { handleSetIsPlaying, navigate } = usePlaybackControls(audioPlayerRef);
 
-  useDeviceLogic({
-    isPlaying,
-    isReadingAloud,
-    isSynthesizing
-  });
-
-  const handleAskAi = async (qOverride?: string) => {
+  const handleAskAi = useCallback(async (qOverride?: string) => {
+    const ui = useUIStore.getState();
+    const reader = useReaderStore.getState();
     const q = (qOverride || ui.aiQuestion).trim();
     if (!q || ui.isAiLoading) return;
     ui.setIsAiLoading(true);
     ui.setPendingAiQuestion(q);
     ui.setAiQuestion('');
     try {
-      let currentChapterIdx = 0;
-      for (let i = 0; i < sections.length; i++) if (sections[i].startIndex <= currentIndex) currentChapterIdx = i; else break;
+      const currentChapterIdx = Math.max(0, findChapterBounds(reader.sections, reader.words.length, reader.currentIndex).index);
 
       let context = '';
       if (ui.aiContextMode === 'recent') {
-        const startIdx = currentChapterIdx > 0 ? sections[currentChapterIdx - 1].startIndex : 0;
-        context = words.slice(startIdx, currentIndex + 1).map(w => w.text).join(' ');
+        const startIdx = currentChapterIdx > 0 ? reader.sections[currentChapterIdx - 1].startIndex : 0;
+        context = reader.words.slice(startIdx, reader.currentIndex + 1).map(w => w.text).join(' ');
       } else {
-        context = words.slice(0, currentIndex + 1).map(w => w.text).join(' ');
+        context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
       }
       const answer = await askAboutBook(q, context, ui.aiExchanges);
-      ui.addAiExchange({ question: q, answer });
+      useUIStore.getState().addAiExchange({ question: q, answer });
     } catch {
-      ui.addAiExchange({ question: q, answer: 'Error' });
+      useUIStore.getState().addAiExchange({ question: q, answer: 'Error' });
     } finally {
-      ui.setPendingAiQuestion('');
-      ui.setIsAiLoading(false);
+      const latestUi = useUIStore.getState();
+      latestUi.setPendingAiQuestion('');
+      latestUi.setIsAiLoading(false);
     }
-  };
+  }, []);
 
-  const performIllustrationGeneration = async (description: string) => {
-    const context = words.slice(0, currentIndex + 1).map(w => w.text).join(' ');
+  const performIllustrationGeneration = useCallback(async (description: string) => {
+    const reader = useReaderStore.getState();
+    const ui = useUIStore.getState();
+    const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
     const prompt = await generateIllustrationPrompt(description, context);
     ui.setIllustrationPrompt(prompt);
 
     const base64Image = await generateIllustration(prompt);
     ui.setIllustrationImage(base64Image);
 
-    if (currentBookId && storageProvider) {
-      const record = await storageProvider.addIllustration(currentBookId, prompt, base64Image, currentIndex);
-      ui.setIllustrations(prev => [record, ...prev]);
+    if (reader.currentBookId && storageProvider) {
+      const record = await storageProvider.addIllustration(reader.currentBookId, prompt, base64Image, reader.currentIndex);
+      useUIStore.getState().setIllustrations(prev => [record, ...prev]);
     }
-  };
+  }, [storageProvider]);
 
-  const handleGenerateIllustration = async (descriptionOverride?: string) => {
+  const handleGenerateIllustration = useCallback(async (descriptionOverride?: string) => {
+    const ui = useUIStore.getState();
     const description = descriptionOverride || ui.illustrationQuery;
     if (!description.trim() || ui.isIllustrationLoading) return;
     ui.setIsIllustrationLoading(true);
@@ -192,49 +213,54 @@ function App() {
       await performIllustrationGeneration(description);
     } catch (err) {
       console.error("Illustration generation failed:", err);
-      ui.setIllustrationPrompt("Error generating illustration.");
+      useUIStore.getState().setIllustrationPrompt("Error generating illustration.");
     } finally {
-      ui.setIsIllustrationLoading(false);
+      useUIStore.getState().setIsIllustrationLoading(false);
     }
-  };
+  }, [performIllustrationGeneration]);
 
-  const handleSuggestIllustrations = async () => {
+  const handleSuggestIllustrations = useCallback(async () => {
+    const ui = useUIStore.getState();
+    const reader = useReaderStore.getState();
     if (ui.isSuggesting) return;
     ui.setIsSuggesting(true);
     ui.setIllustrationSuggestions([]);
     ui.setSelectedSuggestions([]);
     try {
-      const context = words.slice(0, currentIndex + 1).map(w => w.text).join(' ');
+      const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
       const suggestions = await suggestIllustrations(context, ui.illustrations.map(i => i.prompt.split('\n')[0]));
       // Nothing is preselected: picking a few from the list is much less work
       // than unchecking most of a dozen.
-      ui.setIllustrationSuggestions(suggestions);
+      useUIStore.getState().setIllustrationSuggestions(suggestions);
     } catch (err) {
       console.error("Failed to suggest illustrations:", err);
     } finally {
-      ui.setIsSuggesting(false);
+      useUIStore.getState().setIsSuggesting(false);
     }
-  };
+  }, []);
 
   // Bounded so a big batch doesn't trip Gemini rate limits.
   const ILLUSTRATION_CONCURRENCY = 4;
 
-  const runPendingIllustration = async (pending: PendingIllustration, context: string) => {
+  const runPendingIllustration = useCallback(async (pending: PendingIllustration, context: string) => {
+    const reader = useReaderStore.getState();
     try {
       const prompt = await generateIllustrationPrompt(pending.description, context);
       const base64Image = await generateIllustration(prompt);
-      if (currentBookId && storageProvider) {
-        const record = await storageProvider.addIllustration(currentBookId, prompt, base64Image, currentIndex);
-        ui.setIllustrations(prev => [record, ...prev]);
+      if (reader.currentBookId && storageProvider) {
+        const record = await storageProvider.addIllustration(reader.currentBookId, prompt, base64Image, reader.currentIndex);
+        useUIStore.getState().setIllustrations(prev => [record, ...prev]);
       }
-      ui.setPendingIllustrations(prev => prev.filter(p => p.id !== pending.id));
+      useUIStore.getState().setPendingIllustrations(prev => prev.filter(p => p.id !== pending.id));
     } catch (err) {
       console.error(`Illustration generation failed for "${pending.description}":`, err);
-      ui.setPendingIllustrations(prev => prev.map(p => p.id === pending.id ? { ...p, error: true } : p));
+      useUIStore.getState().setPendingIllustrations(prev => prev.map(p => p.id === pending.id ? { ...p, error: true } : p));
     }
-  };
+  }, [storageProvider]);
 
-  const handleGenerateMultipleIllustrations = async () => {
+  const handleGenerateMultipleIllustrations = useCallback(async () => {
+    const ui = useUIStore.getState();
+    const reader = useReaderStore.getState();
     if (ui.selectedSuggestions.length === 0) return;
     const toGenerate = [...ui.selectedSuggestions];
     // Keep the ones that weren't picked, so a second pass doesn't need a new
@@ -242,7 +268,7 @@ function App() {
     ui.setIllustrationSuggestions(prev => prev.filter(s => !toGenerate.includes(s)));
     ui.setSelectedSuggestions([]);
 
-    const context = words.slice(0, currentIndex + 1).map(w => w.text).join(' ');
+    const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
     const batch = toGenerate.map((description, i) => ({ id: `${Date.now()}-${i}`, description }));
     ui.setPendingIllustrations(prev => [...prev, ...batch]);
 
@@ -252,15 +278,17 @@ function App() {
         await runPendingIllustration(p, context);
       }
     }));
-  };
+  }, [runPendingIllustration]);
 
-  const handleRetryPendingIllustration = async (id: string) => {
-    const pending = useUIStore.getState().pendingIllustrations.find(p => p.id === id);
+  const handleRetryPendingIllustration = useCallback(async (id: string) => {
+    const ui = useUIStore.getState();
+    const reader = useReaderStore.getState();
+    const pending = ui.pendingIllustrations.find(p => p.id === id);
     if (!pending || !pending.error) return;
     ui.setPendingIllustrations(prev => prev.map(p => p.id === id ? { ...p, error: false } : p));
-    const context = words.slice(0, currentIndex + 1).map(w => w.text).join(' ');
+    const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
     await runPendingIllustration(pending, context);
-  };
+  }, [runPendingIllustration]);
 
   const handleSelectBook = useCallback(async (id: string) => {
     // A different book means a different conversation context.
@@ -297,21 +325,20 @@ function App() {
   } = useLibrary(storageProvider, currentBookId, handleSelectBook, isLoading, lastBookId);
 
   useEffect(() => {
-    if (ui.isStatsOpen) {
+    if (isStatsOpen) {
       void reconcileSessionsIfNeeded();
     }
-  }, [ui.isStatsOpen, reconcileSessionsIfNeeded]);
+  }, [isStatsOpen, reconcileSessionsIfNeeded]);
 
-  useReadingSession(storageProvider);
-
-  const handleRecomputeRealEnd = async () => {
-    if (!currentBookId || !storageProvider || !geminiApiKey) return;
+  const handleRecomputeRealEnd = useCallback(async () => {
+    const reader = useReaderStore.getState();
+    if (!reader.currentBookId || !storageProvider || !geminiApiKey) return;
     setIsRecomputingEnd(true);
     try {
       const result = await analyzeRealEndOfBook(
-        currentBookId,
-        sections.map(s => s.label),
-        words,
+        reader.currentBookId,
+        reader.sections.map(s => s.label),
+        reader.words,
         storageProvider
       );
       if (result !== null) {
@@ -323,39 +350,41 @@ function App() {
     } finally {
       setIsRecomputingEnd(false);
     }
-  };
+  }, [storageProvider, geminiApiKey, setRealEndIndex, setLibrary]);
 
-  const handleClearFutureSessions = async () => {
-    if (!currentBookId || !storageProvider) return;
+  const handleClearFutureSessions = useCallback(async () => {
+    const reader = useReaderStore.getState();
+    if (!reader.currentBookId || !storageProvider) return;
     try {
-      await storageProvider.clearFutureSessions(currentBookId, currentIndex);
+      await storageProvider.clearFutureSessions(reader.currentBookId, reader.currentIndex);
       // The local record keeps the highest word it has seen, so it has to be
       // dropped here or it would restore the furthest mark we just cleared.
-      forgetLocalProgress(currentBookId);
-      writeLocalProgress(currentBookId, {
-        wordIndex: currentIndex,
+      forgetLocalProgress(reader.currentBookId);
+      writeLocalProgress(reader.currentBookId, {
+        wordIndex: reader.currentIndex,
         reachedAt: Date.now(),
-        furthestWordIndex: currentIndex,
+        furthestWordIndex: reader.currentIndex,
         pendingSync: false,
       });
-      setFurthestIndex(currentIndex);
+      setFurthestIndex(reader.currentIndex);
       await refreshSessions();
       setLibrary(await storageProvider.getAllBooks());
     } catch (err) {
       console.error("Failed to clear future sessions:", err);
     }
-  };
+  }, [storageProvider, setFurthestIndex, refreshSessions, setLibrary]);
 
-  const handleClearRecentSessions = async () => {
-    if (!currentBookId || !storageProvider) return;
+  const handleClearRecentSessions = useCallback(async () => {
+    const reader = useReaderStore.getState();
+    if (!reader.currentBookId || !storageProvider) return;
     try {
-      await storageProvider.deleteRecentSessions(currentBookId, 1);
+      await storageProvider.deleteRecentSessions(reader.currentBookId, 1);
       await refreshSessions();
       setLibrary(await storageProvider.getAllBooks());
     } catch (err) {
       console.error("Failed to clear recent sessions:", err);
     }
-  };
+  }, [storageProvider, refreshSessions, setLibrary]);
 
 
   // Test Hook for Playwright
@@ -386,7 +415,6 @@ function App() {
       setCurrentIndex(0);
       setCurrentBookId('mock-book-id');
       lastLoadedBookIdRef.current = 'mock-book-id';
-      // Note: We need a way to set reader's bookId if needed, but App.tsx uses currentBookId from library store for processing
       handleSetIsPlaying(false);
       setUser((u: any) => u || (MOCK_USER as any));
       setStorageProvider((p: any) => p || (MOCK_STORAGE as any));
@@ -446,12 +474,19 @@ function App() {
 
   // --- Load Data ---
   useEffect(() => {
-    if (!storageProvider) return;
+    if (!storageProvider) {
+      setSettingsLoaded(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSettingsLoaded(false);
 
     const init = async () => {
       // Keep loading true while fetching initial data
       try {
         const s = await storageProvider.getSettings();
+        if (cancelled) return;
         if (s) {
           if (s.syncApiKey !== undefined) setSyncApiKey(s.syncApiKey);
 
@@ -462,34 +497,40 @@ function App() {
             }
           }
           if (s.theme) setTheme(s.theme as any);
-          if (s.fontFamily) setFontFamily(s.fontFamily as any);
+          if (s.fontFamily) setFontFamily(normalizeFontFamily(s.fontFamily));
           if (s.ttsSpeed) setTtsSpeed(s.ttsSpeed);
           if (s.autoLandscape !== undefined) setAutoLandscape(s.autoLandscape);
-          if (s.rsvp) setRsvpSettings(normalizeRsvpSettings({ ...rsvpSettings, ...s.rsvp }));
+          if (s.rsvp) {
+            const currentRsvp = useSettingsStore.getState().rsvpSettings;
+            setRsvpSettings(normalizeRsvpSettings({ ...currentRsvp, ...s.rsvp }));
+          }
           if (s.readingMode) setReadingMode(s.readingMode);
           if (s.pacerUnit) setPacerUnit(s.pacerUnit);
           if (s.progressUnit) setProgressUnit(s.progressUnit);
           if (s.lastBookId !== undefined) setLastBookId(s.lastBookId);
+          if (s.apiSyncToken) setApiSyncToken(s.apiSyncToken);
 
           if (s.onboardingCompleted) {
             setOnboardingCompleted(true);
-          } else if (!onboardingCompleted) {
+          } else if (!useSettingsStore.getState().onboardingCompleted) {
             // Show onboarding if not completed and no API key set
             if (!s.geminiApiKey) {
-              ui.setIsOnboardingOpen(true);
+              useUIStore.getState().setIsOnboardingOpen(true);
             }
           }
-        } else if (!onboardingCompleted) {
+        } else if (!useSettingsStore.getState().onboardingCompleted) {
           // New user (no settings doc yet) and not marked as completed locally
-          ui.setIsOnboardingOpen(true);
+          useUIStore.getState().setIsOnboardingOpen(true);
         }
+        setSettingsLoaded(true);
       } catch (err) {
         console.error('Failed to load settings', err);
-        // Don't show onboarding on error if we haven't confirmed it's needed
+        // Leave settingsLoaded false so we never overwrite cloud settings with defaults.
       }
-      setIsLoading(false);
+      if (!cancelled) setIsLoading(false);
     };
     init();
+    return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageProvider]);
 
@@ -497,27 +538,25 @@ function App() {
 
   const onFileInputClick = (e: React.MouseEvent<HTMLInputElement>) => { (e.target as HTMLInputElement).value = ''; };
 
-  const handleCloseBook = async () => {
+  const handleCloseBook = useCallback(async () => {
     console.log("[App] handleCloseBook called");
+    audioPlayerRef.current?.stop();
     handleSetIsPlaying(false);
 
-    const bookIdToSave = currentBookId;
-    const indexToSave = currentIndex;
+    const reader = useReaderStore.getState();
+    const bookIdToSave = reader.currentBookId;
+    const indexToSave = reader.currentIndex;
 
-    // Reset UI state immediately
-    setWords([]);
-    setSections([]);
-    setCurrentIndex(0);
-    setBookTitle('');
-    setCurrentBookId(null);
+    // Reset UI state immediately (and revoke embedded EPUB blob URLs)
+    reader.resetReader();
     lastLoadedBookIdRef.current = null;
+    syncedBookWpmRef.current = null;
+    syncedBookVanityRef.current = null;
     setLastBookId(null);
-    setRealEndIndex(null);
-    setFurthestIndex(null);
 
     // Persist progress in the background
-    if (bookIdToSave && storageProvider) {
-      flushProgress(bookIdToSave, indexToSave)
+    if (bookIdToSave && storageProvider && flushProgressRef.current) {
+      flushProgressRef.current(bookIdToSave, indexToSave)
         .then(async () => {
           setLibrary(await storageProvider.getAllBooks());
         })
@@ -530,7 +569,7 @@ function App() {
     if ((screen.orientation as any)?.unlock) {
       (screen.orientation as any).unlock();
     }
-  };
+  }, [handleSetIsPlaying, setLastBookId, storageProvider, setLibrary]);
 
   const handleProcessBook = useCallback(async (bookRecord: BookRecord) => {
     if (!storageProvider) return;
@@ -540,7 +579,7 @@ function App() {
       storageProvider.getIllustrations(bookRecord.id)
         .then(illusts => {
           if (currentBookIdRef.current === bookRecord.id) {
-            ui.setIllustrations(illusts);
+            useUIStore.getState().setIllustrations(illusts);
           }
         })
         .catch(err => console.error("[App] Failed to load illustrations:", err));
@@ -565,13 +604,7 @@ function App() {
         pendingSync: initialSource === 'local' && (local?.pendingSync ?? false),
       });
       const initialWpm = result.wpm;
-      const initialVanityRatio = bookRecord.settings.vanityWpmRatio;
-
-      lastLoadedBookIdRef.current = bookRecord.id;
-      setBookTitle(result.title);
-      setWords(result.words);
-      setSections(result.sections);
-      setCurrentIndex(initialStart.wordIndex);
+      const targetVanityRatio = bookRecord.settings.vanityWpmRatio ?? DEFAULT_RSVP_SETTINGS.vanityWpmRatio;
 
       let targetWpm = Math.round(initialWpm);
       // Sanity check to recover from corrupted data
@@ -581,15 +614,25 @@ function App() {
       if (targetWpm !== initialWpm) {
         storageProvider.updateBookWpm(bookRecord.id, targetWpm).catch(e => console.error("Failed to recover WPM:", e));
       }
+
+      // Revoke any previous book's embedded image blob URLs on direct switch.
+      revokeWordBlobUrls(useReaderStore.getState().words);
+
+      // Record hydrated per-book values before updating stores so the persist
+      // effects don't echo cached values over newer remote settings.
+      syncedBookWpmRef.current = { bookId: bookRecord.id, value: targetWpm };
+      syncedBookVanityRef.current = { bookId: bookRecord.id, value: targetVanityRatio };
+
+      lastLoadedBookIdRef.current = bookRecord.id;
+      setBookTitle(result.title);
+      setWords(result.words);
+      setSections(result.sections);
+      setCurrentIndex(initialStart.wordIndex);
       setWpm(targetWpm);
-
-      // Initialize vanityWpmRatio from book settings
-      if (initialVanityRatio !== undefined) {
-        setRsvpSettings({ vanityWpmRatio: initialVanityRatio });
-      }
-
+      setRsvpSettings({ vanityWpmRatio: targetVanityRatio });
       setRealEndIndex(result.realEndIndex);
       setFurthestIndex(initialStart.furthestWordIndex);
+
       const openMs = Math.round(performance.now() - t0);
       console.log(`[Startup] handleProcessBook("${result.title}"): ${openMs}ms (${result.words.length} words)`);
       storageProvider.recordStartupTiming?.({
@@ -638,16 +681,25 @@ function App() {
         .then(freshSettings => {
           if (currentBookIdRef.current !== bookRecord.id || !freshSettings) return;
           if (freshSettings.wpm && freshSettings.wpm >= 100 && freshSettings.wpm <= 1200) {
-            setWpm(Math.round(freshSettings.wpm));
+            const nextWpm = Math.round(freshSettings.wpm);
+            const liveWpm = useSettingsStore.getState().wpm;
+            if (syncedBookWpmRef.current?.bookId === bookRecord.id && liveWpm === syncedBookWpmRef.current.value) {
+              syncedBookWpmRef.current = { bookId: bookRecord.id, value: nextWpm };
+              setWpm(nextWpm);
+            }
           }
           if (freshSettings.vanityWpmRatio !== undefined) {
-            setRsvpSettings({ vanityWpmRatio: freshSettings.vanityWpmRatio });
+            const nextVanity = freshSettings.vanityWpmRatio;
+            const liveVanity = useSettingsStore.getState().rsvpSettings.vanityWpmRatio;
+            if (syncedBookVanityRef.current?.bookId === bookRecord.id && liveVanity === syncedBookVanityRef.current.value) {
+              syncedBookVanityRef.current = { bookId: bookRecord.id, value: nextVanity };
+              setRsvpSettings({ vanityWpmRatio: nextVanity });
+            }
           }
         })
         .catch(err => console.warn("[App] Background book settings sync failed:", err));
 
       if (result.realEndQuote) {
-        // Just to update the local library state if needed
         setLibrary(prev => prev.map(b => b.id === bookRecord.id ? { ...b, analysis: { ...b.analysis, realEndQuote: result.realEndQuote } } : b));
       }
 
@@ -739,16 +791,23 @@ function App() {
 
   return (
     <>
+      <ReaderEffects
+        storageProvider={storageProvider}
+        loadedBookIdRef={lastLoadedBookIdRef}
+        flushProgressRef={flushProgressRef}
+        audioPlayerRef={audioPlayerRef}
+      />
+
       <AppModals
         user={user}
         handleSignIn={handleSignIn}
         handleSignOut={handleSignOut}
         storageProvider={storageProvider}
         handleAskAi={handleAskAi}
-        isAiLoading={ui.isAiLoading}
-        isIllustrationLoading={ui.isIllustrationLoading}
+        isAiLoading={isAiLoading}
+        isIllustrationLoading={isIllustrationLoading}
         handleGenerateIllustration={handleGenerateIllustration}
-        isSuggesting={ui.isSuggesting}
+        isSuggesting={isSuggesting}
         handleSuggestIllustrations={handleSuggestIllustrations}
         handleGenerateMultipleIllustrations={handleGenerateMultipleIllustrations}
         handleRetryPendingIllustration={handleRetryPendingIllustration}
@@ -776,14 +835,23 @@ function App() {
         handleSetIsPlaying={handleSetIsPlaying}
       />
 
-      <TtsDebug
-        isOpen={ui.isTtsDebugOpen}
-        onClose={() => ui.setIsTtsDebugOpen(false)}
-        defaultSpeed={ttsSpeed}
-      />
+      {import.meta.env.DEV && TtsDebug && isTtsDebugOpen && (
+        <Suspense fallback={null}>
+          <TtsDebug
+            isOpen={isTtsDebugOpen}
+            onClose={() => setIsTtsDebugOpen(false)}
+            defaultSpeed={ttsSpeed}
+          />
+        </Suspense>
+      )}
 
       <ConsoleLogger />
-      <VideoRecorderModal user={user} storageProvider={storageProvider} />
+
+      {hasOpenedRecordings && (
+        <Suspense fallback={null}>
+          <VideoRecorderModal user={user} storageProvider={storageProvider} />
+        </Suspense>
+      )}
     </>
   );
 }

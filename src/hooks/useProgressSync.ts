@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { FirestoreStorage, ProgressWriteResult } from '../utils/storage';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
 import {
   markLocalProgressSynced,
   mergeProgress,
@@ -10,8 +11,10 @@ import {
   type ProgressPoint,
 } from '../utils/progress';
 
-/** How often the local record is refreshed while RSVP is running. */
+/** How often the local record is refreshed while RSVP or Trace is running. */
 const LOCAL_WRITE_INTERVAL_MS = 1000;
+/** Trailing flush delay after pausing rapid Trace scrubbing. */
+const TRACE_LOCAL_FLUSH_MS = 300;
 /** Page turns arrive in bursts; let one settle before spending a round trip. */
 const CLOUD_DEBOUNCE_MS = 1500;
 /** Cloud checkpoint cadence during uninterrupted playback. */
@@ -33,20 +36,31 @@ export function useProgressSync(
   const currentBookId = useReaderStore(state => state.currentBookId);
   const currentIndex = useReaderStore(state => state.currentIndex);
   const isPlaying = useReaderStore(state => state.isPlaying);
-  const furthestIndex = useReaderStore(state => state.furthestIndex);
   const setFurthestIndex = useReaderStore(state => state.setFurthestIndex);
   const setLibrary = useLibraryStore(state => state.setLibrary);
 
   const lastLocalWriteRef = useRef(0);
   const lastCloudWriteRef = useRef(0);
+  const wasPlayingRef = useRef(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const traceLocalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    if (traceLocalTimerRef.current) {
+      clearTimeout(traceLocalTimerRef.current);
+      traceLocalTimerRef.current = null;
+    }
+  }, []);
 
   const recordLocally = useCallback((bookId: string, index: number, reachedAt: number) => {
-    const saved = readLocalProgress(bookId);
     writeLocalProgress(bookId, {
       wordIndex: index,
       reachedAt,
-      furthestWordIndex: Math.max(index, saved?.furthestWordIndex || 0),
+      furthestWordIndex: index,
       pendingSync: true,
     });
   }, []);
@@ -96,9 +110,24 @@ export function useProgressSync(
     }
   }, [storageProvider, applyServerState]);
 
+  // Clear timers on unmount or book switch so stale timers never fire after close.
+  useEffect(() => {
+    return () => {
+      clearTimers();
+    };
+  }, [currentBookId, clearTimers]);
+
   // Save as the position moves.
   useEffect(() => {
-    if (furthestIndex !== null && currentIndex > furthestIndex) setFurthestIndex(currentIndex);
+    if (isPlaying && !wasPlayingRef.current) {
+      lastCloudWriteRef.current = Date.now();
+    }
+    wasPlayingRef.current = isPlaying;
+
+    const knownFurthest = useReaderStore.getState().furthestIndex;
+    if (knownFurthest !== null && currentIndex > knownFurthest) {
+      setFurthestIndex(currentIndex);
+    }
 
     // Before the book's saved position has been restored, currentIndex is still
     // the default 0 and writing it would clobber real progress.
@@ -111,9 +140,29 @@ export function useProgressSync(
     if (!isNewPosition && !saved.pendingSync) return;
 
     const now = Date.now();
-    if (isNewPosition && (!isPlaying || now - lastLocalWriteRef.current >= LOCAL_WRITE_INTERVAL_MS)) {
-      lastLocalWriteRef.current = now;
-      recordLocally(currentBookId, currentIndex, now);
+    const readingMode = useSettingsStore.getState().readingMode;
+    const isTrace = !isPlaying && readingMode === 'trace';
+    const shouldThrottleLocal = isPlaying || isTrace;
+
+    if (isNewPosition) {
+      if (!shouldThrottleLocal || now - lastLocalWriteRef.current >= LOCAL_WRITE_INTERVAL_MS) {
+        if (traceLocalTimerRef.current) {
+          clearTimeout(traceLocalTimerRef.current);
+          traceLocalTimerRef.current = null;
+        }
+        lastLocalWriteRef.current = now;
+        recordLocally(currentBookId, currentIndex, now);
+      } else if (isTrace) {
+        if (traceLocalTimerRef.current) clearTimeout(traceLocalTimerRef.current);
+        const bookId = currentBookId;
+        const index = currentIndex;
+        const reachedAt = now;
+        traceLocalTimerRef.current = setTimeout(() => {
+          traceLocalTimerRef.current = null;
+          lastLocalWriteRef.current = Date.now();
+          recordLocally(bookId, index, reachedAt);
+        }, TRACE_LOCAL_FLUSH_MS);
+      }
     }
 
     if (isPlaying) {
@@ -136,19 +185,16 @@ export function useProgressSync(
       void pushToCloud(bookId, index, reachedAt);
     }, CLOUD_DEBOUNCE_MS);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentIndex, isPlaying, currentBookId, storageProvider, furthestIndex]);
+  }, [currentIndex, isPlaying, currentBookId, storageProvider]);
 
   /** Writes out whatever is pending, without waiting for the debounce. */
   const flushProgress = useCallback(async (bookId: string, index: number) => {
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
+    clearTimers();
     const saved = readLocalProgress(bookId);
     const reachedAt = saved && saved.wordIndex === index ? saved.reachedAt : Date.now();
     recordLocally(bookId, index, reachedAt);
     await pushToCloud(bookId, index, reachedAt);
-  }, [pushToCloud, recordLocally]);
+  }, [clearTimers, pushToCloud, recordLocally]);
 
   // Reconcile with the server on waking, and flush on the way out.
   useEffect(() => {
@@ -179,10 +225,7 @@ export function useProgressSync(
     const flushPending = () => {
       const bookId = openBookId();
       if (!bookId) return;
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-      }
+      clearTimers();
       const index = useReaderStore.getState().currentIndex;
       const saved = readLocalProgress(bookId);
       if (!saved || saved.wordIndex !== index) recordLocally(bookId, index, Date.now());
@@ -207,7 +250,7 @@ export function useProgressSync(
       window.removeEventListener('pagehide', flushPending);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageProvider, currentBookId, applyServerState, pushToCloud, recordLocally]);
+  }, [storageProvider, currentBookId, applyServerState, pushToCloud, recordLocally, clearTimers]);
 
   return { flushProgress };
 }

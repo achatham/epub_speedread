@@ -48,8 +48,6 @@ const MOCK_STORAGE = {
     updateBookArchived: async () => { },
     aggregateSessions: async () => [],
     pruneImplausibleSessions: async () => 0,
-    getChapterAudio: async () => null,
-    saveChapterAudio: async () => { },
     getIllustrations: async () => [],
     getRecordings: async () => [],
     uploadRecording: async (blob: Blob, options: { mimeType?: string; durationMs?: number; note?: string } = {}) => ({

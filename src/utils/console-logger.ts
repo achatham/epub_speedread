@@ -7,19 +7,53 @@ export interface LogEntry {
 
 const MAX_LOGS = 80;
 const STORAGE_KEY = 'debug_logs';
+const PERSIST_DEBOUNCE_MS = 500;
 
 let installed = false;
 let bufferedLogs: LogEntry[] = [];
+let nextLogId = 1;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<(logs: LogEntry[]) => void>();
 
 function loadPersistedLogs(): LogEntry[] {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) return JSON.parse(saved) as LogEntry[];
+    if (saved) {
+      const parsed = JSON.parse(saved) as LogEntry[];
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry?.id === 'number' && entry.id >= nextLogId) {
+            nextLogId = Math.floor(entry.id) + 1;
+          }
+        }
+        return parsed;
+      }
+    }
   } catch {
     // ignore storage errors
   }
   return [];
+}
+
+function flushPersistedLogs() {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(bufferedLogs));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function schedulePersist(immediate: boolean) {
+  if (immediate) {
+    flushPersistedLogs();
+    return;
+  }
+  if (persistTimer !== null) return;
+  persistTimer = setTimeout(flushPersistedLogs, PERSIST_DEBOUNCE_MS);
 }
 
 function formatArgs(args: unknown[]): string {
@@ -36,22 +70,26 @@ function formatArgs(args: unknown[]): string {
   }).join(' ');
 }
 
+function notifyListeners() {
+  for (const listener of listeners) {
+    try {
+      listener(bufferedLogs);
+    } catch {
+      // Listener errors must never disrupt logging or cause recursion.
+    }
+  }
+}
+
 function pushLog(type: LogEntry['type'], args: unknown[]) {
   const newEntry: LogEntry = {
-    id: Date.now() + Math.random(),
+    id: nextLogId++,
     type,
     message: formatArgs(args),
     timestamp: new Date().toLocaleTimeString(),
   };
   bufferedLogs = [newEntry, ...bufferedLogs].slice(0, MAX_LOGS);
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(bufferedLogs));
-  } catch {
-    // ignore quota errors
-  }
-  for (const listener of listeners) {
-    listener(bufferedLogs);
-  }
+  schedulePersist(type === 'error');
+  notifyListeners();
 }
 
 /**
@@ -69,16 +107,16 @@ export function installConsoleLogger(): void {
   const originalWarn = console.warn;
 
   console.log = (...args: unknown[]) => {
-    pushLog('log', args);
     originalLog.apply(console, args);
+    pushLog('log', args);
   };
   console.error = (...args: unknown[]) => {
-    pushLog('error', args);
     originalError.apply(console, args);
+    pushLog('error', args);
   };
   console.warn = (...args: unknown[]) => {
-    pushLog('warn', args);
     originalWarn.apply(console, args);
+    pushLog('warn', args);
   };
 
   window.addEventListener('error', (event) => {
@@ -87,6 +125,7 @@ export function installConsoleLogger(): void {
   window.addEventListener('unhandledrejection', (event) => {
     pushLog('error', ['Unhandled Rejection:', event.reason]);
   });
+  window.addEventListener('pagehide', flushPersistedLogs);
 }
 
 export function getBufferedLogs(): LogEntry[] {
@@ -101,13 +140,15 @@ export function subscribeLogs(listener: (logs: LogEntry[]) => void): () => void 
 }
 
 export function clearBufferedLogs(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
   bufferedLogs = [];
   try {
     localStorage.removeItem(STORAGE_KEY);
   } catch {
     // ignore
   }
-  for (const listener of listeners) {
-    listener(bufferedLogs);
-  }
+  notifyListeners();
 }

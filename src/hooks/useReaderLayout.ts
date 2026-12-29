@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useLayoutEffect, type RefObject } from 'react';
 import type { WordData } from '../utils/text-processing';
 import { computePageEndIndex } from '../utils/layout';
+import { findChapterBounds as chapterBounds } from '../utils/navigation';
 
 /** Space above the page text, in px — matches the reader's pt-8. */
 const PAGE_PADDING_TOP = 32;
@@ -44,19 +45,6 @@ interface UseReaderLayoutProps {
   fontFamilyStr: string;
   lineHeight: number;
   setCurrentIndex: (idx: number) => void;
-}
-
-/** The [start, end) word range of the chapter holding `index`. */
-function chapterBounds(sections: Section[], wordCount: number, index: number) {
-  let chapter = -1;
-  for (let i = 0; i < sections.length; i++) {
-    if (sections[i].startIndex <= index) chapter = i;
-    else break;
-  }
-  return {
-    start: chapter >= 0 ? sections[chapter].startIndex : 0,
-    end: chapter >= 0 && chapter + 1 < sections.length ? sections[chapter + 1].startIndex : wordCount,
-  };
 }
 
 /**

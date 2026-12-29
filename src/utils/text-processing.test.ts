@@ -89,6 +89,18 @@ describe('extractWordsFromDoc', () => {
     expect(words[3].text).toBe('New');
     expect(words[3].isSentenceStart).toBe(true);
   });
+
+  it('should handle curly-quote sentence boundaries and not falsely split on ellipses', () => {
+    const curlyDoc = new DOMParser().parseFromString('<p>“Hello.” Next sentence.</p>', 'text/html');
+    const curlyWords = extractWordsFromDoc(curlyDoc);
+    const nextWord = curlyWords.find(w => w.text === 'Next');
+    expect(nextWord?.isSentenceStart).toBe(true);
+
+    const ellipsisDoc = new DOMParser().parseFromString('<p>Wait... next word.</p>', 'text/html');
+    const ellipsisWords = extractWordsFromDoc(ellipsisDoc);
+    const afterEllipsis = ellipsisWords.find(w => w.text === 'next');
+    expect(afterEllipsis?.isSentenceStart).toBe(false);
+  });
   
   it('should handle BR tags as paragraph breaks', () => {
       const html = '<p>Line one.<br>Line two.</p>';

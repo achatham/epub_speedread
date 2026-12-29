@@ -8,60 +8,58 @@ import { useReaderStore } from '../stores/useReaderStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { isTelemetryRecording, recordPlaybackTick } from '../utils/recording-telemetry';
 
-export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlayer | null>) {
-    const { 
-        words, sections, currentIndex, setCurrentIndex, 
-        isPlaying, setIsPlaying, 
-        isHoldPaused, setIsHoldPaused, 
-        isChapterBreak, setIsChapterBreak,
-        isReadingAloud, setIsReadingAloud,
-        pickedIndex, setPickedIndex,
-        pageLines
-    } = useReaderStore();
-    
-    const { wpm, rsvpSettings, autoLandscape, readingMode, pacerUnit } = useSettingsStore();
+const EMPTY_LINES: { start: number; end: number }[] = [];
 
-    const [playbackStartTime, setPlaybackStartTime] = useState<number | null>(null);
+// Shared across usePlaybackControls (in App) and usePlayback (in ReaderEffects)
+// so stopping playback always releases the same sentinel and pending requests
+// that settle after stop are released immediately.
+let activeWakeLock: WakeLockSentinel | null = null;
+let wakeLockGeneration = 0;
 
-    const rotationTriggerRef = useRef(0);
-    const lastRotationTimeRef = useRef(0);
-    const wakeLockRef = useRef<WakeLockSentinel | null>(null);
-    const timerRef = useRef<number | null>(null);
+function releaseWakeLock() {
+    wakeLockGeneration++;
+    if (activeWakeLock) {
+        activeWakeLock.release().catch(() => { /* ignore */ });
+        activeWakeLock = null;
+    }
+}
 
-    // Expose these as simple state equivalents to components above to allow
-    // rotation/hold pause handling in App
-    const setRotationTrigger = useCallback((val: number) => { rotationTriggerRef.current = val; }, []);
-    const setLastRotationTime = useCallback((val: number) => { lastRotationTimeRef.current = val; }, []);
-
+export function usePlaybackControls(audioPlayerRef: React.MutableRefObject<AudioBookPlayer | null>) {
     const handleSetIsPlaying = useCallback((playing: boolean) => {
-        if (playing && !isPlaying) {
-            setPlaybackStartTime(Date.now());
+        const reader = useReaderStore.getState();
+        const settings = useSettingsStore.getState();
 
+        if (playing && !reader.isPlaying) {
             // A word the reader picked by hand is where they want to start, so
             // it is exempt from the rewind-for-context that a resume gets.
             // Spotlight mode keeps the full page visible, so starting in place
             // avoids a jarring jump back to the previous page.
-            const nextIndex = pickedIndex === currentIndex || readingMode === 'spotlight'
-                ? currentIndex
-                : getResumeIndex(currentIndex, words, sections, isChapterBreak);
-            setPickedIndex(null);
-            if (isChapterBreak) setIsChapterBreak(false);
+            const nextIndex = reader.pickedIndex === reader.currentIndex || settings.readingMode === 'spotlight'
+                ? reader.currentIndex
+                : getResumeIndex(reader.currentIndex, reader.words, reader.sections, reader.isChapterBreak);
+            reader.setPickedIndex(null);
+            if (reader.isChapterBreak) reader.setIsChapterBreak(false);
 
-            setCurrentIndex(nextIndex);
+            reader.setCurrentIndex(nextIndex);
 
-            if (isReadingAloud && audioPlayerRef.current) {
+            if (reader.isReadingAloud && audioPlayerRef.current) {
                 audioPlayerRef.current.stop();
-                setIsReadingAloud(false);
+                reader.setIsReadingAloud(false);
             }
 
             // Attempt immediate trigger for Wake Lock and Fullscreen
             if ('wakeLock' in navigator) {
+                const gen = ++wakeLockGeneration;
                 navigator.wakeLock.request('screen').then(lock => {
-                    wakeLockRef.current = lock;
+                    if (gen !== wakeLockGeneration || !useReaderStore.getState().isPlaying) {
+                        lock.release().catch(() => { /* ignore */ });
+                        return;
+                    }
+                    activeWakeLock = lock;
                     console.log('Wake Lock acquired via gesture');
                 }).catch(e => console.warn('Wake Lock failed via gesture', e));
             }
-            const shouldLockLandscape = autoLandscape && readingMode !== 'spotlight';
+            const shouldLockLandscape = settings.autoLandscape && settings.readingMode !== 'spotlight';
             if (!document.fullscreenElement) {
                 document.documentElement.requestFullscreen().then(() => {
                     if (shouldLockLandscape && (screen.orientation as any)?.lock) {
@@ -73,21 +71,77 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
                     (screen.orientation as any).lock('landscape').catch((e: any) => console.warn('Orientation lock failed', e));
                 }
             }
-        } else if (!playing && isPlaying) {
-            setPlaybackStartTime(null);
-            setIsHoldPaused(false);
-            if (wakeLockRef.current) {
-                wakeLockRef.current.release();
-                wakeLockRef.current = null;
-            }
+        } else if (!playing && reader.isPlaying) {
+            reader.setIsHoldPaused(false);
+            releaseWakeLock();
         }
-        setIsPlaying(playing);
-    }, [isPlaying, currentIndex, words, sections, isChapterBreak, isReadingAloud, autoLandscape, readingMode, pickedIndex, setPickedIndex, setIsReadingAloud, setCurrentIndex, audioPlayerRef, setIsChapterBreak, setIsHoldPaused, setIsPlaying]);
+        reader.setIsPlaying(playing);
+    }, [audioPlayerRef]);
 
     const navigate = useCallback((type: NavigationType) => {
-        setIsChapterBreak(false);
-        setCurrentIndex(calculateNavigationTarget(currentIndex, words, sections, type));
-    }, [currentIndex, words, sections, setCurrentIndex, setIsChapterBreak]);
+        const reader = useReaderStore.getState();
+        reader.setIsChapterBreak(false);
+        reader.setCurrentIndex(calculateNavigationTarget(reader.currentIndex, reader.words, reader.sections, type));
+    }, []);
+
+    return { handleSetIsPlaying, navigate };
+}
+
+export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlayer | null>) {
+    const words = useReaderStore(s => s.words);
+    const sections = useReaderStore(s => s.sections);
+    const currentIndex = useReaderStore(s => s.isPlaying ? s.currentIndex : -1);
+    const isPlaying = useReaderStore(s => s.isPlaying);
+    const isHoldPaused = useReaderStore(s => s.isHoldPaused);
+    const isChapterBreak = useReaderStore(s => s.isChapterBreak);
+    const setCurrentIndex = useReaderStore(s => s.setCurrentIndex);
+    const setIsChapterBreak = useReaderStore(s => s.setIsChapterBreak);
+    const setIsPlaying = useReaderStore(s => s.setIsPlaying);
+
+    const wpm = useSettingsStore(s => s.wpm);
+    const rsvpSettings = useSettingsStore(s => s.rsvpSettings);
+    const readingMode = useSettingsStore(s => s.readingMode);
+    const pacerUnit = useSettingsStore(s => s.pacerUnit);
+
+    const pageLines = useReaderStore(s =>
+        s.isPlaying && readingMode === 'spotlight' && pacerUnit !== 'word'
+            ? s.pageLines
+            : EMPTY_LINES
+    );
+
+    const [playbackStartTime, setPlaybackStartTime] = useState<number | null>(null);
+
+    const rotationTriggerRef = useRef(0);
+    const lastRotationTimeRef = useRef(0);
+    const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+    const timerRef = useRef<number | null>(null);
+
+    const setRotationTrigger = useCallback((val: number) => { rotationTriggerRef.current = val; }, []);
+    const setLastRotationTime = useCallback((val: number) => { lastRotationTimeRef.current = val; }, []);
+
+    const { handleSetIsPlaying: baseHandleSetIsPlaying, navigate } = usePlaybackControls(audioPlayerRef);
+
+    const handleSetIsPlaying = useCallback((playing: boolean) => {
+        const wasPlaying = useReaderStore.getState().isPlaying;
+        if (playing && !wasPlaying) {
+            setPlaybackStartTime(Date.now());
+        } else if (!playing && wasPlaying) {
+            setPlaybackStartTime(null);
+            wakeLockRef.current = null;
+        }
+        baseHandleSetIsPlaying(playing);
+    }, [baseHandleSetIsPlaying]);
+
+    useEffect(() => {
+        if (!isPlaying) {
+            setPlaybackStartTime(null);
+            releaseWakeLock();
+        }
+    }, [isPlaying]);
+
+    useEffect(() => () => {
+        releaseWakeLock();
+    }, []);
 
     const nextWord = useCallback(() => {
         setCurrentIndex((prev: number) => {
@@ -109,7 +163,7 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
 
     // Main RSVP / Spotlight Timer loop
     useEffect(() => {
-        if (isPlaying && !isHoldPaused && playbackStartTime && words.length > 0) {
+        if (isPlaying && !isHoldPaused && playbackStartTime && words.length > 0 && currentIndex >= 0) {
             const timeSinceRotation = Date.now() - lastRotationTimeRef.current;
             if (timeSinceRotation < rsvpSettings.orientationDelay) {
                 return;

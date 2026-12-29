@@ -8,6 +8,7 @@ import {
   computeRailTarget,
   EMPTY_TRACE_PACE_STATE,
   findVisualLineIndex,
+  findWordIndexInWordRects,
   getRsvpContextWindow,
   getSentenceBounds,
   isPunctuationOnlyToken,
@@ -287,5 +288,62 @@ describe('recordTracePaceStep', () => {
     // Backtracking clears WPM
     state = recordTracePaceStep(state, 20200, -2);
     expect(state.wpm).toBeNull();
+  });
+});
+
+describe('opening quotes, standalone punctuation boundaries, and findWordIndexInWordRects', () => {
+  const w = (text: string, extra: Partial<WordData> = {}): WordData => ({
+    text,
+    isParagraphStart: false,
+    isSentenceStart: false,
+    ...extra,
+  });
+
+  it('attaches mid-paragraph standalone opening quotes and brackets forward, not backward', () => {
+    const words: WordData[] = [
+      w('said', { isParagraphStart: true, isSentenceStart: true }),
+      w('“'),
+      w('Hello'),
+      w('('),
+      w('quietly'),
+    ];
+    expect(buildWordTraceUnits(words, 0, words.length)).toEqual([
+      { start: 0, end: 0 }, // said
+      { start: 1, end: 2 }, // “Hello
+      { start: 3, end: 4 }, // (quietly
+    ]);
+  });
+
+  it('does not merge two distinct sentences across a standalone closing quote or dash', () => {
+    const words: WordData[] = [
+      w('First.', { isParagraphStart: true, isSentenceStart: true }),
+      w('”', { isSentenceStart: false }),
+      w('Second.', { isSentenceStart: true }),
+      w('—', { isSentenceStart: false }),
+      w('Third.', { isSentenceStart: true }),
+    ];
+    expect(getSentenceBounds(words, 0)).toEqual({ start: 0, end: 1 });
+    expect(getSentenceBounds(words, 2)).toEqual({ start: 2, end: 3 });
+    expect(getSentenceBounds(words, 4)).toEqual({ start: 4, end: 4 });
+    expect(buildPhraseChunks(words, [{ start: 0, end: 4 }])).toEqual([
+      { start: 0, end: 1 },
+      { start: 2, end: 3 },
+      { start: 4, end: 4 },
+    ]);
+  });
+
+  it('picks the closest word rect with yWeight and returns -1 beyond maxDistance', () => {
+    const rects = new Map([
+      [1, { top: 0, bottom: 20, left: 0, right: 40 }],
+      [2, { top: 0, bottom: 20, left: 60, right: 100 }],
+      [3, { top: 30, bottom: 50, left: 0, right: 40 }],
+    ]);
+    // At (45, 18): dx=5 to word 1 (same line, dy=0), dx=5/dy=12 to word 3 -> word 1 wins
+    expect(findWordIndexInWordRects(rects, 45, 18, 40, 2.2)).toBe(1);
+    // At (50, 25): dx=10, dy=5 to word 1 (hypot(10, 11)=14.87) vs word 3 (hypot(10, 11)=14.87)
+    // Closer vertically to line 2 at y=28 -> word 3 wins with yWeight=2.2
+    expect(findWordIndexInWordRects(rects, 35, 28, 40, 2.2)).toBe(3);
+    // Beyond maxDistance
+    expect(findWordIndexInWordRects(rects, 300, 300, 40, 2.2)).toBe(-1);
   });
 });

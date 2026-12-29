@@ -3,21 +3,19 @@ import { ChevronLeft, ChevronRight, FoldHorizontal, Pause, Play, RotateCcw, Unfo
 
 import { ReaderMenu } from './ReaderMenu';
 import { TraceThumbRail } from './TraceThumbRail';
+import { faceFamilies, renderPageWords, renderPeekWords } from './reader/renderPageWords';
 import { MAX_PAGINATED_MARGIN, MIN_PAGINATED_MARGIN } from '../constants';
 import { splitWord } from '../utils/orp';
-import type { WordData } from '../utils/text-processing';
 import { useReaderLayout } from '../hooks/useReaderLayout';
-import { getParagraphStyles, LIST_MARKER_WIDTH_EM, QUOTE_INDENT_EM, type ParagraphStyle } from '../utils/word-style';
-import type { GenericFamily } from '../utils/epub-css';
-import { type Theme, type FontFamily } from '../stores/useSettingsStore';
-import type { NavigationType } from '../utils/navigation';
-import { useSettingsStore } from '../stores/useSettingsStore';
+import { findChapterBounds, type NavigationType } from '../utils/navigation';
+import { FONT_FAMILY_CSS, useSettingsStore } from '../stores/useSettingsStore';
 import { useReaderStore } from '../stores/useReaderStore';
 import {
   buildPhraseChunks,
   buildWordTraceUnits,
   findVisualLineIndex,
   findWordIndexAtPoint,
+  findWordIndexInWordRects,
   getRsvpContextWindow,
   getSentenceBounds,
   measurePageGeometry,
@@ -34,14 +32,6 @@ interface PaginatedReaderViewProps {
   upcomingChapterTitle?: string;
 }
 
-const FONT_FAMILY_CSS: Record<FontFamily, string> = {
-  system: 'ui-sans-serif, system-ui, sans-serif',
-  serif: '"Georgia", "Times New Roman", serif',
-  mono: 'ui-monospace, "Courier New", monospace',
-  opendyslexic: 'OpenDyslexic, sans-serif',
-  atkinson: 'AtkinsonHyperlegible, sans-serif',
-};
-
 /** How much one press of the margin buttons moves the page edge, in px. */
 const MARGIN_STEP = 8;
 
@@ -55,17 +45,6 @@ const SWIPE_THRESHOLD_PX = 50;
 const LONG_PRESS_MS = 450;
 /** A finger that wanders further than this is dragging, not pressing. */
 const LONG_PRESS_SLOP_PX = 10;
-
-/**
- * A book that switches font family mid-page is marking something — in Children
- * of Strife, `span.special` sets one character's speech in sans-serif so you
- * can tell who is talking. The reader picks its own base family, so preserve
- * the contrast rather than the book's literal font.
- */
-function faceFamilies(base: FontFamily): Record<GenericFamily, string> {
-  const contrast = base === 'serif' ? FONT_FAMILY_CSS.system : FONT_FAMILY_CSS.serif;
-  return { mono: FONT_FAMILY_CSS.mono, sans: contrast, serif: contrast };
-}
 
 export function PaginatedReaderView({
   onCloseBook,
@@ -118,6 +97,7 @@ export function PaginatedReaderView({
   const [areaDims, setAreaDims] = useState<{ w: number; h: number } | null>(null);
   const [visualLines, setVisualLines] = useState<VisualLine[]>([]);
   const [wordRects, setWordRects] = useState<Map<number, WordRect>>(() => new Map());
+  const wordElementsRef = useRef<Map<number, Element>>(new Map());
   const pacerPillRef = useRef<HTMLDivElement>(null);
   const pacerPillLayerRef = useRef<HTMLDivElement>(null);
   const prevPillTopRef = useRef<number | null>(null);
@@ -194,7 +174,7 @@ export function PaginatedReaderView({
     return () => observer.disconnect();
   }, []);
 
-  const fontFamilyStr = FONT_FAMILY_CSS[fontFamily];
+  const fontFamilyStr = FONT_FAMILY_CSS[fontFamily] ?? FONT_FAMILY_CSS.system;
   const lineHeight = Math.round(fontSize * 1.5);
 
   const isCompactScreen = (areaDims?.w ?? (typeof window !== 'undefined' ? window.innerWidth : 800)) < 640;
@@ -238,13 +218,15 @@ export function PaginatedReaderView({
       if (!isSpotlightMode && !isTraceMode) {
         setVisualLines([]);
         setWordRects(new Map());
+        wordElementsRef.current = new Map();
         setPageLines([]);
       }
       return;
     }
     const inner = innerRef.current;
     if (!inner) return;
-    const { lines, wordRects: measuredRects } = measurePageGeometry(inner);
+    const { lines, wordRects: measuredRects, wordElements } = measurePageGeometry(inner);
+    wordElementsRef.current = wordElements;
     setVisualLines(lines);
     setWordRects(measuredRects);
     setPageLines(lines.map(l => ({ start: l.start, end: l.end })));
@@ -255,14 +237,11 @@ export function PaginatedReaderView({
   ]);
 
   // Find chapter info early so effects can use it
-  let activeChapterIdx = -1;
-  for (let i = 0; i < sections.length; i++) {
-    if (sections[i].startIndex <= currentIndex) activeChapterIdx = i;
-    else break;
-  }
-  const chapterLabel = sections[activeChapterIdx]?.label || '';
-  const chapterStart = sections[activeChapterIdx]?.startIndex || 0;
-  const nextChapterStart = sections[activeChapterIdx + 1]?.startIndex || words.length;
+  const chapter = findChapterBounds(sections, words.length, currentIndex);
+  const activeChapterIdx = chapter.index;
+  const chapterLabel = chapter.label;
+  const chapterStart = chapter.start;
+  const nextChapterStart = chapter.end;
 
   // Progress
   const bookProgress = effectiveTotalWords > 0
@@ -313,10 +292,16 @@ export function PaginatedReaderView({
     return getSentenceBounds(words, currentIndex);
   }, [isPacerActive, activeLine, words, currentIndex]);
 
+  const activeSpotlightStart = activeSpotlightBounds?.start ?? -1;
+  const activeSpotlightEnd = activeSpotlightBounds?.end ?? -1;
+
   // O(1) rect lookup for the GPU-composited Word / Phrase gliding highlight pill.
+  // Restricts unions to the active word's visual line so a wrapped hyphenated word
+  // never stretches into a 2-line-tall rectangle.
   const activePillRect = useMemo<(WordRect & { start: number; end: number }) | null>(() => {
     if (!isPacerActive || isLineMode || wordRects.size === 0) return null;
     if (activePhrase) {
+      const anchor = wordRects.get(currentIndex);
       let top = Infinity;
       let bottom = -Infinity;
       let left = Infinity;
@@ -325,6 +310,7 @@ export function PaginatedReaderView({
       for (let i = activePhrase.start; i <= activePhrase.end; i++) {
         const r = wordRects.get(i);
         if (!r) continue;
+        if (anchor && Math.abs(r.top - anchor.top) > 8) continue;
         found = true;
         top = Math.min(top, r.top);
         bottom = Math.max(bottom, r.bottom);
@@ -398,66 +384,6 @@ export function PaginatedReaderView({
       ? 'opacity-45'
       : '';
 
-  // Sync data-active-word / data-active-phrase attributes in O(1) on just the
-  // 1–3 active spans so moving word-by-word never re-renders the whole page.
-  useLayoutEffect(() => {
-    for (const node of activeDomNodesRef.current) {
-      node.removeAttribute('data-active-word');
-      node.removeAttribute('data-active-phrase');
-    }
-    activeDomNodesRef.current = [];
-    if (!isPacerActive || isRsvpPlaying) return;
-    const inner = innerRef.current;
-    if (!inner) return;
-
-    const touched: Element[] = [];
-    const activeWordEl = inner.querySelector(`[data-word-idx="${currentIndex}"]`);
-    if (activeWordEl) {
-      activeWordEl.setAttribute('data-active-word', 'true');
-      touched.push(activeWordEl);
-    }
-    if (activePhrase) {
-      for (let i = activePhrase.start; i <= activePhrase.end; i++) {
-        const el = i === currentIndex ? activeWordEl : inner.querySelector(`[data-word-idx="${i}"]`);
-        if (el) {
-          el.setAttribute('data-active-phrase', 'true');
-          if (el !== activeWordEl) touched.push(el);
-        }
-      }
-    }
-    activeDomNodesRef.current = touched;
-  }, [isPacerActive, isRsvpPlaying, currentIndex, activePhrase, renderStart, renderEnd, visualLines, activeSpotlightBounds]);
-
-  // Sync active sentence / line dim state in O(1) on just the affected spans so
-  // crossing a sentence boundary (every 1–2 phrases in fast dialogue) never
-  // forces React to reconcile the entire page of hundreds of word spans.
-  useLayoutEffect(() => {
-    const prev = activeRangeDomNodesRef.current;
-    if (prev.nodes.length > 0) {
-      for (const node of prev.nodes) {
-        if (prev.dimClass) node.classList.add(prev.dimClass);
-        node.removeAttribute('data-active-line');
-      }
-    }
-    activeRangeDomNodesRef.current = { nodes: [], dimClass: activeDimClass };
-
-    if (!isPacerActive || isRsvpPlaying || !activeSpotlightBounds) return;
-    const inner = innerRef.current;
-    if (!inner) return;
-
-    const start = Math.max(renderStart, activeSpotlightBounds.start);
-    const end = Math.min(renderEnd - 1, activeSpotlightBounds.end);
-    const touched: Element[] = [];
-    for (let i = start; i <= end; i++) {
-      const el = inner.querySelector(`[data-word-idx="${i}"]`);
-      if (!el) continue;
-      if (activeDimClass) el.classList.remove(activeDimClass);
-      if (isLineHighlightActive) el.setAttribute('data-active-line', 'true');
-      touched.push(el);
-    }
-    activeRangeDomNodesRef.current = { nodes: touched, dimClass: activeDimClass };
-  }, [isPacerActive, isRsvpPlaying, activeSpotlightBounds, activeDimClass, isLineHighlightActive, renderStart, renderEnd]);
-
   // Memoize rendered page paragraphs so advancing word-by-word, phrase-by-phrase,
   // or sentence-by-sentence in Spotlight/Trace does zero React span reconciliation.
   const renderedPageContent = useMemo(
@@ -467,7 +393,7 @@ export function PaginatedReaderView({
       highlightIndex: staticHighlightIndex,
       isHighlightPicked: staticHighlightPicked,
       // When pacer is active, use fixed off-sentence bounds so all spans start
-      // dimmed and the O(1) layout effect above un-dims only the active range.
+      // dimmed and the O(1) layout effect below un-dims only the active range.
       spotlightBounds: isPacerActive ? { start: -1, end: -1 } : undefined,
       spotlightStyle,
       isLineHighlight: isLineHighlightActive,
@@ -480,6 +406,78 @@ export function PaginatedReaderView({
       maxImageHeight, invalidateLayout, renderStart,
     ],
   );
+
+  // Sync data-active-word / data-active-phrase attributes in O(1) on just the
+  // 1–3 active spans so moving word-by-word never re-renders the whole page.
+  useLayoutEffect(() => {
+    for (const node of activeDomNodesRef.current) {
+      node.removeAttribute('data-active-word');
+      node.removeAttribute('data-active-phrase');
+    }
+    activeDomNodesRef.current = [];
+    if (!isPacerActive || isRsvpPlaying) return;
+    const inner = innerRef.current;
+    if (!inner) return;
+
+    const getWordEl = (idx: number): Element | null => {
+      const cached = wordElementsRef.current.get(idx);
+      return cached && cached.isConnected ? cached : inner.querySelector(`[data-word-idx="${idx}"]`);
+    };
+
+    const touched: Element[] = [];
+    const activeWordEl = getWordEl(currentIndex);
+    if (activeWordEl) {
+      activeWordEl.setAttribute('data-active-word', 'true');
+      touched.push(activeWordEl);
+    }
+    if (activePhrase) {
+      for (let i = activePhrase.start; i <= activePhrase.end; i++) {
+        const el = i === currentIndex ? activeWordEl : getWordEl(i);
+        if (el) {
+          el.setAttribute('data-active-phrase', 'true');
+          if (el !== activeWordEl) touched.push(el);
+        }
+      }
+    }
+    activeDomNodesRef.current = touched;
+  }, [isPacerActive, isRsvpPlaying, currentIndex, activePhrase, renderStart, renderEnd, visualLines, renderedPageContent]);
+
+  // Sync active sentence / line dim state in O(1) on just the affected spans so
+  // crossing a sentence boundary (every 1–2 phrases in fast dialogue) never
+  // forces React to reconcile the entire page of hundreds of word spans.
+  useLayoutEffect(() => {
+    const prev = activeRangeDomNodesRef.current;
+    if (prev.nodes.length > 0) {
+      for (const node of prev.nodes) {
+        if (prev.dimClass) {
+          if (isPacerActive && !isRsvpPlaying && prev.dimClass === activeDimClass) {
+            node.classList.add(prev.dimClass);
+          } else {
+            node.classList.remove(prev.dimClass);
+          }
+        }
+        node.removeAttribute('data-active-line');
+      }
+    }
+    activeRangeDomNodesRef.current = { nodes: [], dimClass: activeDimClass };
+
+    if (!isPacerActive || isRsvpPlaying || activeSpotlightStart < 0 || activeSpotlightEnd < 0) return;
+    const inner = innerRef.current;
+    if (!inner) return;
+
+    const start = Math.max(renderStart, activeSpotlightStart);
+    const end = Math.min(renderEnd - 1, activeSpotlightEnd);
+    const touched: Element[] = [];
+    for (let i = start; i <= end; i++) {
+      const cached = wordElementsRef.current.get(i);
+      const el = cached && cached.isConnected ? cached : inner.querySelector(`[data-word-idx="${i}"]`);
+      if (!el) continue;
+      if (activeDimClass) el.classList.remove(activeDimClass);
+      if (isLineHighlightActive) el.setAttribute('data-active-line', 'true');
+      touched.push(el);
+    }
+    activeRangeDomNodesRef.current = { nodes: touched, dimClass: activeDimClass };
+  }, [isPacerActive, isRsvpPlaying, activeSpotlightStart, activeSpotlightEnd, activeDimClass, isLineHighlightActive, renderStart, renderEnd, renderedPageContent]);
 
   // In Center Scroll mode, fill the upper half of the viewport with preceding
   // words from the current chapter so the top of a page never sits below blank space.
@@ -535,6 +533,14 @@ export function PaginatedReaderView({
     if (!isCenterScrollMode) {
       prevScrollRenderStartRef.current = null;
       prevScrollDimsRef.current = null;
+      if (innerRef.current) {
+        innerRef.current.style.transform = '';
+        innerRef.current.style.transition = '';
+      }
+      if (pacerPillLayerRef.current) {
+        pacerPillLayerRef.current.style.transform = '';
+        pacerPillLayerRef.current.style.transition = '';
+      }
       return;
     }
     // Wait until the new page's measured geometry actually contains currentIndex
@@ -800,14 +806,27 @@ export function PaginatedReaderView({
    * the line of text without occluding the highlighted word.
    */
   const traceWordAt = (x: number, y: number, pointerType: string) => {
-    const spans = innerRef.current?.querySelectorAll('[data-word-idx]') ?? [];
     const touchOffset = isLineMode
       ? 0
       : isPhraseMode
         ? Math.round(lineHeight * 0.65)
         : Math.round(lineHeight * 0.95);
     const targetY = pointerType === 'touch' ? y - touchOffset : y;
-    const picked = findWordIndexAtPoint(spans, x, targetY, lineHeight * 1.6, 2.2);
+    const inner = innerRef.current;
+    let picked = -1;
+    if (wordRects.size > 0 && inner) {
+      const innerRect = inner.getBoundingClientRect();
+      picked = findWordIndexInWordRects(
+        wordRects,
+        x - innerRect.left,
+        targetY - innerRect.top,
+        lineHeight * 1.6,
+        2.2,
+      );
+    } else {
+      const spans = inner?.querySelectorAll('[data-word-idx]') ?? [];
+      picked = findWordIndexAtPoint(spans, x, targetY, lineHeight * 1.6, 2.2);
+    }
     if (picked < 0) return;
     if ((isLineMode || isPhraseMode) && traceStepUnits.length > 0) {
       const unitIdx = findVisualLineIndex(traceStepUnits, picked);
@@ -1544,289 +1563,4 @@ export function PaginatedReaderView({
       </div>
     </div>
   );
-}
-
-const HIGHLIGHT_CLASS =
-  'underline decoration-red-500/50 dark:decoration-red-400/50 decoration-2 underline-offset-4';
-/** Added to the highlight while it marks a word the reader picked by hand. */
-const PICKED_CLASS: Record<Theme, string> = {
-  light: 'rounded bg-red-500/15',
-  dark: 'rounded bg-red-400/20',
-  bedtime: 'rounded bg-amber-700/25',
-};
-/** Active-word pill used in Spotlight and Trace modes without altering glyph metrics. */
-const PACER_WORD_CLASS: Record<Theme, string> = {
-  light: 'rounded bg-red-500/20 text-zinc-950 underline decoration-red-500/70 decoration-2 underline-offset-4',
-  dark: 'rounded bg-red-400/25 text-white underline decoration-red-400/70 decoration-2 underline-offset-4',
-  bedtime: 'rounded bg-amber-700/35 text-amber-200 underline decoration-amber-600/80 decoration-2 underline-offset-4',
-};
-
-function renderPeekWords(
-  words: WordData[],
-  start: number,
-  end: number,
-  sentenceStart: number,
-  theme: Theme
-) {
-  const focusClass = theme === 'bedtime'
-    ? 'text-amber-500 font-semibold'
-    : 'text-red-600 dark:text-red-400 font-semibold';
-
-  const paragraphs: { word: WordData; idx: number }[][] = [];
-  let current: { word: WordData; idx: number }[] = [];
-  for (let i = start; i <= end && i < words.length; i++) {
-    const w = words[i];
-    if (w.isImage) continue;
-    if (w.isParagraphStart && current.length > 0) {
-      paragraphs.push(current);
-      current = [];
-    }
-    current.push({ word: w, idx: i });
-  }
-  if (current.length > 0) paragraphs.push(current);
-
-  return (
-    <div className="space-y-1.5">
-      {paragraphs.map((para, pIdx) => (
-        <p key={pIdx} className="m-0">
-          {pIdx === 0 && start > 0 && !words[start]?.isSentenceStart ? (
-            <span className="opacity-40">… </span>
-          ) : null}
-          {para.map(({ word, idx }, wIdx) => {
-            const space = wIdx > 0 && !word.glueLeft ? ' ' : '';
-            const toneClass = idx === end
-              ? focusClass
-              : idx >= sentenceStart
-                ? 'opacity-95'
-                : 'opacity-45';
-            return (
-              <span key={idx} className={toneClass}>
-                {space}{word.text}
-              </span>
-            );
-          })}
-        </p>
-      ))}
-    </div>
-  );
-}
-
-interface PositionedWord {
-  word: WordData;
-  globalIdx: number;
-}
-
-interface RenderContext {
-  theme: Theme;
-  /** Font stacks for runs the book set in a different family */
-  faces: Record<GenericFamily, string>;
-  highlightIndex?: number;
-  /** The highlighted word was long-pressed, so make the mark unmissable. */
-  isHighlightPicked?: boolean;
-  /** Active line or sentence range kept at full contrast in Spotlight / Trace modes. */
-  spotlightBounds?: SentenceBounds;
-  spotlightStyle?: 'spotlight' | 'trace';
-  /** True when the active line band is highlighting the entire line instead of a single word pill. */
-  isLineHighlight?: boolean;
-  /** Inclusive 2–3 word phrase range highlighted together in Phrase mode. */
-  activePhraseBounds?: SentenceBounds;
-  /** Max height in px so an image + caption never overflows a page. */
-  maxImageHeight?: number;
-  onImageLoad?: () => void;
-}
-
-function renderParagraph(
-  para: PositionedWord[],
-  style: ParagraphStyle,
-  key: number,
-  ctx: RenderContext
-) {
-  const { theme, faces, highlightIndex, spotlightBounds, spotlightStyle, isLineHighlight, activePhraseBounds } = ctx;
-  const isPacerView = spotlightStyle !== undefined;
-  const highlightClass = isPacerView
-    ? (isLineHighlight ? '' : PACER_WORD_CLASS[theme])
-    : ctx.isHighlightPicked
-      ? `${HIGHLIGHT_CLASS} ${PICKED_CLASS[theme]}`
-      : HIGHLIGHT_CLASS;
-  const dimClass = spotlightStyle === 'spotlight' ? 'opacity-35' : spotlightStyle === 'trace' ? 'opacity-45' : '';
-  const isDivider = para.length === 1 && para[0].word.isDivider;
-
-  if (isDivider) {
-    const { globalIdx } = para[0];
-    return (
-      <div key={key} className="w-full flex justify-center my-8 opacity-40">
-        <span
-          data-word-idx={globalIdx}
-          className={`tracking-[0.5em] ${globalIdx === highlightIndex ? highlightClass : ''}`}
-        >
-          * * *
-        </span>
-      </div>
-    );
-  }
-
-  const isImage = para.length === 1 && para[0].word.isImage;
-  if (isImage) {
-    const { word, globalIdx } = para[0];
-    const isHighlighted = globalIdx === highlightIndex;
-    const captionColor = theme === 'bedtime' ? 'text-stone-500' : 'text-zinc-500 dark:text-zinc-400';
-    const imgStyle: React.CSSProperties = {
-      maxHeight: ctx.maxImageHeight ? `${ctx.maxImageHeight}px` : '55vh',
-    };
-    if (word.imageWidth && word.imageHeight) {
-      imgStyle.aspectRatio = `${word.imageWidth} / ${word.imageHeight}`;
-    }
-    return (
-      <figure
-        key={key}
-        data-word-idx={globalIdx}
-        className={`my-4 flex flex-col items-center justify-center ${
-          isHighlighted && ctx.isHighlightPicked ? `p-1 ${PICKED_CLASS[theme]}` : ''
-        }`}
-      >
-        {word.imageSrc && (
-          <img
-            src={word.imageSrc}
-            alt={word.imageAlt || word.imageCaption || ''}
-            className={`max-w-full object-contain rounded ${
-              isHighlighted && !ctx.isHighlightPicked ? 'ring-2 ring-red-500/40' : ''
-            }`}
-            style={imgStyle}
-            onLoad={word.imageWidth && word.imageHeight ? undefined : ctx.onImageLoad}
-          />
-        )}
-        {word.imageCaption && (
-          <figcaption className={`mt-2 text-center text-[0.8em] leading-snug italic ${captionColor} max-w-[90%]`}>
-            {word.imageCaption}
-          </figcaption>
-        )}
-      </figure>
-    );
-  }
-
-  const paraTextColor = theme === 'bedtime' ? 'text-stone-400' : 'text-zinc-800 dark:text-zinc-200';
-  const paraStyle: React.CSSProperties = {
-    marginTop: style.marginTopEm > 0 ? `${style.marginTopEm}em` : 0,
-    marginBottom: style.marginBottomEm > 0 ? `${style.marginBottomEm}em` : 0,
-    marginLeft: 0,
-    marginRight: 0,
-  };
-  if (style.fontScale !== 1) paraStyle.fontSize = `${style.fontScale}em`;
-  if (style.textIndentEm > 0) paraStyle.textIndent = `${style.textIndentEm}em`;
-  if (style.listLevel > 0) {
-    // Hanging indent so wrapped lines clear the bullet/number
-    paraStyle.paddingLeft = `${LIST_MARKER_WIDTH_EM}em`;
-    paraStyle.textIndent = `-${LIST_MARKER_WIDTH_EM}em`;
-  }
-
-  return (
-    <p
-      key={key}
-      className={`leading-[inherit] ${paraTextColor} ${style.isHeading ? 'font-bold' : ''}`}
-      style={paraStyle}
-    >
-      {style.listMarker && (
-        <span
-          className="inline-block opacity-70"
-          style={{ width: `${LIST_MARKER_WIDTH_EM}em`, textIndent: 0 }}
-        >
-          {style.listMarker}
-        </span>
-      )}
-      {para.map(({ word, globalIdx }, wIdx) => {
-        const inActiveRange = spotlightBounds
-          ? globalIdx >= spotlightBounds.start && globalIdx <= spotlightBounds.end
-          : true;
-        const inActivePhrase = activePhraseBounds !== undefined
-          && globalIdx >= activePhraseBounds.start
-          && globalIdx <= activePhraseBounds.end;
-        const isHighlightedWord = activePhraseBounds
-          ? inActivePhrase
-          : globalIdx === highlightIndex;
-        const wordClass = [
-          isHighlightedWord ? highlightClass : '',
-          !inActiveRange && dimClass ? dimClass : '',
-          isPacerView ? 'transition-opacity duration-150' : '',
-          word.isItalic ? 'italic' : '',
-          word.isBold && !style.isHeading ? 'font-bold' : '',
-        ].filter(Boolean).join(' ');
-        // "well-known" and "robot—the" are several RSVP tokens but one word on
-        // the page, so a glued token gets no leading space.
-        const space = wIdx > 0 && !word.glueLeft ? ' ' : '';
-        return (
-          <span
-            key={globalIdx}
-            data-word-idx={globalIdx}
-            data-active-word={globalIdx === highlightIndex ? 'true' : undefined}
-            data-active-phrase={inActivePhrase ? 'true' : undefined}
-            data-active-line={isLineHighlight && inActiveRange ? 'true' : undefined}
-            className={wordClass}
-            style={word.face ? { fontFamily: faces[word.face] } : undefined}
-          >
-            {space}{word.text}
-          </span>
-        );
-      })}
-    </p>
-  );
-}
-
-function renderPageWords(
-  pageWords: WordData[],
-  ctx: RenderContext,
-  pageStartIndex: number
-) {
-  const { theme } = ctx;
-  if (pageWords.length === 0) return null;
-
-  // Group words into paragraphs
-  const paragraphs: PositionedWord[][] = [];
-  let current: PositionedWord[] = [];
-  let currentGlobalIdx = pageStartIndex;
-
-  for (const word of pageWords) {
-    if (word.isParagraphStart && current.length > 0) {
-      paragraphs.push(current);
-      current = [];
-    }
-    current.push({ word, globalIdx: currentGlobalIdx++ });
-  }
-  if (current.length > 0) paragraphs.push(current);
-
-  const styles = getParagraphStyles(paragraphs.map(para => para.map(p => p.word)));
-
-  const quoteBorder = theme === 'bedtime'
-    ? 'border-zinc-800'
-    : 'border-zinc-300 dark:border-zinc-700';
-
-  // Consecutive quoted paragraphs share one indent rule so a multi-paragraph
-  // blockquote reads as a single block.
-  const blocks: React.ReactNode[] = [];
-  for (let i = 0; i < paragraphs.length; i++) {
-    const quoteLevel = styles[i].quoteLevel;
-    if (quoteLevel === 0) {
-      blocks.push(renderParagraph(paragraphs[i], styles[i], i, ctx));
-      continue;
-    }
-
-    const group: number[] = [];
-    const startIdx = i;
-    while (i < paragraphs.length && styles[i].quoteLevel === quoteLevel) {
-      group.push(i);
-      i++;
-    }
-    i--;
-
-    blocks.push(
-      <div
-        key={`q${startIdx}`}
-        className={`border-l-2 ${quoteBorder} opacity-90`}
-        style={{ paddingLeft: `${QUOTE_INDENT_EM * quoteLevel - 0.25}em`, marginLeft: '0.25em' }}
-      >
-        {group.map(pIdx => renderParagraph(paragraphs[pIdx], styles[pIdx], pIdx, ctx))}
-      </div>
-    );
-  }
-
-  return <>{blocks}</>;
 }

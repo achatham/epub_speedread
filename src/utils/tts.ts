@@ -252,8 +252,3 @@ export function playDecodedChunk(audioCtx: AudioContext, audioBuffer: AudioBuffe
     source.start(startTime);
     return audioBuffer.duration / localResamplingRate;
 }
-
-export async function playEncodedChunk(audioCtx: AudioContext, audioData: ArrayBuffer, startTime: number, speed: number = 1.0): Promise<number> {
-    const audioBuffer = await decodeAudioData(audioCtx, audioData);
-    return playDecodedChunk(audioCtx, audioBuffer, startTime, speed);
-}

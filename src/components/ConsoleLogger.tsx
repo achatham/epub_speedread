@@ -9,15 +9,16 @@ import {
 } from '../utils/console-logger';
 
 export const ConsoleLogger: React.FC = () => {
-  const [logs, setLogs] = useState<LogEntry[]>(() => getBufferedLogs());
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const isLogsOpen = useUIStore(state => state.isLogsOpen);
   const setIsLogsOpen = useUIStore(state => state.setIsLogsOpen);
 
   useEffect(() => {
     installConsoleLogger();
+    if (!isLogsOpen) return;
     setLogs(getBufferedLogs());
     return subscribeLogs(setLogs);
-  }, []);
+  }, [isLogsOpen]);
 
   if (!isLogsOpen) {
     return null;

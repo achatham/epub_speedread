@@ -259,15 +259,6 @@ class LocalFileCache {
   async saveParsedBook(bookId: string, entry: ParsedBookCacheEntry): Promise<void> {
     await (await this.dbPromise).put(PARSED_BOOK_STORE, entry, bookId);
   }
-
-  async getAudio(id: string): Promise<AudioChunk[] | undefined> {
-    const record = await (await this.dbPromise).get(AUDIO_STORE, id);
-    return record?.chunks;
-  }
-
-  async saveAudio(id: string, chunks: AudioChunk[]): Promise<void> {
-    await (await this.dbPromise).put(AUDIO_STORE, { id, chunks });
-  }
 }
 
 const PENDING_SESSIONS_KEY_PREFIX = 'epub-rsvp:pending-sessions:';
@@ -396,7 +387,10 @@ export class FirestoreStorage {
 
   async updateSettings(settings: Partial<UserSettings>): Promise<void> {
     try {
-      await setDoc(this.userDocRef, { ...settings, lastUpdated: Date.now() }, { merge: true });
+      const cleaned = Object.fromEntries(
+        Object.entries(settings).filter(([, v]) => v !== undefined)
+      );
+      await setDoc(this.userDocRef, { ...cleaned, lastUpdated: Date.now() }, { merge: true });
     } catch (e) {
       console.error("Firestore settings sync failed", e);
     }
@@ -527,10 +521,6 @@ export class FirestoreStorage {
         this.savePendingSessions();
       }
       const rawSessions = [...fetched, ...this.pendingSessions];
-      if (rawSessions.length === 0) {
-        this.markStatsReconciled();
-        return [];
-      }
 
       const { deleteIds, upsertSessions, sessions } = getAggregationPlan(existingAggregated, rawSessions);
 
@@ -604,6 +594,9 @@ export class FirestoreStorage {
           }
           if (!blob && book.storage.cloudUrl) {
             const response = await fetch(book.storage.cloudUrl);
+            if (!response.ok) {
+              throw new Error(`Failed to download book: HTTP ${response.status}`);
+            }
             blob = await response.blob();
           }
           if (blob) {
@@ -945,8 +938,12 @@ export class FirestoreStorage {
 
     const server = getDocs(coll);
     // Swallow the rejection here so the losing side of the race below can never
-    // surface as an unhandled rejection.
-    const serverResult = server.then(toSessions, () => null);
+    // surface as an unhandled rejection. Treat an empty snapshot served from an
+    // offline/cold cache as unknown (null), never as an authoritative empty log.
+    const serverResult = server.then(
+      snap => (snap.empty && snap.metadata?.fromCache ? null : toSessions(snap)),
+      () => null
+    );
 
     const timedOut = Symbol('timeout');
     let timerId: ReturnType<typeof setTimeout>;
@@ -958,12 +955,17 @@ export class FirestoreStorage {
     if (first !== timedOut && first !== null) return first;
 
     try {
-      return toSessions(await getDocsFromCache(coll));
+      const cached = toSessions(await getDocsFromCache(coll));
+      if (cached.length > 0) return cached;
+      if (first === timedOut) {
+        // Nothing cached yet, so the slow server read is the only hope.
+        return await serverResult;
+      }
+      return null;
     } catch (cacheErr) {
       if (first === timedOut) {
         // Nothing cached yet, so the slow server read is the only hope.
-        const eventual = await serverResult;
-        if (eventual) return eventual;
+        return await serverResult;
       }
       console.error("[Storage] Collection read failed online and from cache", cacheErr);
       return null;
@@ -1087,6 +1089,14 @@ export class FirestoreStorage {
       // Note: We do NOT reset the global lastAggregationTime here.
       // The targeted re-aggregation above handles the consistency for this book.
     });
+
+    const nextPending = this.pendingSessions.filter(
+      s => !(s.bookId === bookId && s.endWordIndex > currentIndex)
+    );
+    if (nextPending.length !== this.pendingSessions.length) {
+      this.pendingSessions = nextPending;
+      this.savePendingSessions();
+    }
   }
 
   async deleteRecentSessions(bookId: string, hours: number = 1): Promise<void> {
@@ -1120,6 +1130,14 @@ export class FirestoreStorage {
         transaction.delete(d.ref);
       }
     });
+
+    const nextPending = this.pendingSessions.filter(
+      s => !(s.bookId === bookId && s.startTime >= cutoffTime)
+    );
+    if (nextPending.length !== this.pendingSessions.length) {
+      this.pendingSessions = nextPending;
+      this.savePendingSessions();
+    }
     
     // Note: We avoid eagerly recalculating cumulative progress attributes here 
     // to strictly preserve the visual progress index during debug purges.
@@ -1143,9 +1161,18 @@ export class FirestoreStorage {
     try {
       const rawSessions = preloadedRawSessions ?? await this.getRawSessions();
       const implausible = rawSessions.filter(isImplausiblySlowSession);
+      const implausibleIds = new Set(implausible.map(s => s.id));
+
+      const nextPending = this.pendingSessions.filter(
+        s => !implausibleIds.has(s.id) && !isImplausiblySlowSession(s)
+      );
+      if (nextPending.length !== this.pendingSessions.length) {
+        this.pendingSessions = nextPending;
+        this.savePendingSessions();
+      }
+
       if (implausible.length === 0) return 0;
 
-      const implausibleIds = new Set(implausible.map(s => s.id));
       const affectedBookIds = new Set(implausible.map(s => s.bookId));
       let deletedCount = 0;
 
@@ -1225,16 +1252,6 @@ export class FirestoreStorage {
       },
     });
     return aggregates;
-  }
-
-  async saveChapterAudio(bookId: string, chapterIndex: number, speed: number, chunks: AudioChunk[]): Promise<void> {
-    const id = `${bookId}-${chapterIndex}-${speed}`;
-    await this.fileCache.saveAudio(id, chunks);
-  }
-
-  async getChapterAudio(bookId: string, chapterIndex: number, speed: number): Promise<AudioChunk[] | undefined> {
-    const id = `${bookId}-${chapterIndex}-${speed}`;
-    return this.fileCache.getAudio(id);
   }
 
   async getParsedBook(bookId: string): Promise<ParsedBookCacheEntry | undefined> {

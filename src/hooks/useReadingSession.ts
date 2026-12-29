@@ -1,27 +1,52 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FirestoreStorage, SessionType } from '../utils/storage';
+import type { FirestoreStorage, ReadingSession, SessionType } from '../utils/storage';
 import { calculateRsvpMultiplier } from '../utils/text-processing';
 import { mergeSessionIntoAggregates } from '../utils/stats';
 import { useReaderStore } from '../stores/useReaderStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 
+function commitSession(
+    storageProvider: FirestoreStorage,
+    payload: Omit<ReadingSession, 'id'>,
+    expectedWords: number,
+    durationSecondsForStats: number
+) {
+    useLibraryStore.getState().setSessions(prev => mergeSessionIntoAggregates(prev, payload));
+
+    const bookRecord = useLibraryStore.getState().library.find(b => b.id === payload.bookId);
+    const nextStats = bookRecord
+        ? {
+            cumulativeWordsRead: (bookRecord.progress.cumulativeWordsRead || 0) + payload.wordsRead,
+            cumulativeExpectedWords: (bookRecord.progress.cumulativeExpectedWords || 0) + expectedWords,
+            cumulativeDurationSeconds: (bookRecord.progress.cumulativeDurationSeconds || 0) + durationSecondsForStats,
+        }
+        : null;
+
+    if (nextStats) {
+        useLibraryStore.getState().setLibrary(prev => prev.map(b => b.id === payload.bookId ? {
+            ...b,
+            progress: {
+                ...b.progress,
+                ...nextStats,
+            }
+        } : b));
+    }
+
+    storageProvider.logReadingSession(payload)
+        .then(() => nextStats ? storageProvider.updateBookStats(payload.bookId, nextStats) : undefined)
+        .catch(err => console.error("Failed to save reading session", err));
+}
+
 export function useReadingSession(storageProvider: FirestoreStorage | null) {
     const isPlaying = useReaderStore(state => state.isPlaying);
     const isHoldPaused = useReaderStore(state => state.isHoldPaused);
     const isChapterBreak = useReaderStore(state => state.isChapterBreak);
     const currentIndex = useReaderStore(state => state.currentIndex);
-    const words = useReaderStore(state => state.words);
     const bookTitle = useReaderStore(state => state.bookTitle);
     const isReadingAloud = useReaderStore(state => state.isReadingAloud);
-
-    const library = useLibraryStore(state => state.library);
-    const setLibrary = useLibraryStore(state => state.setLibrary);
-    const setSessions = useLibraryStore(state => state.setSessions);
     const currentBookId = useReaderStore(state => state.currentBookId);
 
-    const rsvpSettings = useSettingsStore(state => state.rsvpSettings);
-    const wpm = useSettingsStore(state => state.wpm);
     const readingMode = useSettingsStore(state => state.readingMode);
 
     const activePlaybackType: 'rsvp' | 'spotlight' = readingMode === 'spotlight' ? 'spotlight' : 'rsvp';
@@ -31,6 +56,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
     const sessionStartTimeRef = useRef<number | null>(null);
     const sessionTypeRef = useRef<'rsvp' | 'spotlight'>('rsvp');
     const lastRsvpIndexRef = useRef<number>(currentIndex);
+    const lastCountedRsvpIndexRef = useRef<number | null>(null);
     const sessionBookIdRef = useRef<string | null>(null);
     const sessionBookTitleRef = useRef<string>('');
     const wordsReadInSessionRef = useRef<number>(0);
@@ -59,7 +85,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
     const paginatedWindowStartTimeRef = useRef<number | null>(null);
 
     const [isDocumentVisible, setIsDocumentVisible] = useState(document.visibilityState === 'visible');
-    const lastInteractionTimeRef = useRef<number>(Date.now());
+    const lastInteractionTimeRef = useRef<number>(0);
     const paginatedAccumulatedDurationMsRef = useRef<number>(0);
     // Trace mode counts only active word/line movement time, dropping any idle
     // pause longer than TRACE_ACTIVE_GAP_MS instead of using the 5-minute page idle buffer.
@@ -87,6 +113,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
 
     // Track Global Interactions
     useEffect(() => {
+        lastInteractionTimeRef.current = Date.now();
         const handler = () => {
             lastInteractionTimeRef.current = Date.now();
         };
@@ -109,23 +136,43 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
     // Track Active Playback (RSVP / Spotlight) Session Start / Stop
     useEffect(() => {
         if (isPlaying && sessionStartTimeRef.current === null && currentBookId) {
-            sessionStartTimeRef.current = Date.now();
+            const reader = useReaderStore.getState();
+            const now = Date.now();
+            sessionStartTimeRef.current = now;
             sessionTypeRef.current = activePlaybackType;
-            fullSessionStartTimeRef.current = Date.now();
-            sessionStartIndexRef.current = currentIndex;
-            lastRsvpIndexRef.current = currentIndex;
+            fullSessionStartTimeRef.current = now;
+            sessionStartIndexRef.current = reader.currentIndex;
+            lastRsvpIndexRef.current = reader.currentIndex;
+            lastCountedRsvpIndexRef.current = null;
             wordsReadInSessionRef.current = 0;
             totalWordsInFullSessionRef.current = 0;
             multipliersSumInSessionRef.current = 0;
-            lastSessionSaveTimeRef.current = Date.now();
+            lastSessionSaveTimeRef.current = now;
             sessionBookIdRef.current = currentBookId;
-            sessionBookTitleRef.current = bookTitle;
+            sessionBookTitleRef.current = reader.bookTitle;
         } else if (!isPlaying && sessionStartTimeRef.current !== null && storageProvider && sessionBookIdRef.current) {
-            // Save Session
-            const durationMs = Date.now() - sessionStartTimeRef.current;
-            const fullDurationMs = Date.now() - (fullSessionStartTimeRef.current || sessionStartTimeRef.current);
-            const totalWordsRead = totalWordsInFullSessionRef.current;
+            // Capture all session values before clearing refs
+            const now = Date.now();
+            const savedBookId = sessionBookIdRef.current;
+            const savedTitle = sessionBookTitleRef.current;
+            const savedStartTime = sessionStartTimeRef.current;
+            const savedStartIndex = sessionStartIndexRef.current || 0;
+            const savedEndIndex = lastRsvpIndexRef.current;
+            const savedWordsRead = wordsReadInSessionRef.current;
+            const savedExpectedWords = multipliersSumInSessionRef.current;
             const sessionType: SessionType = sessionTypeRef.current;
+            const durationMs = now - savedStartTime;
+            const fullDurationMs = now - (fullSessionStartTimeRef.current || savedStartTime);
+            const totalWordsRead = totalWordsInFullSessionRef.current;
+            const wpm = useSettingsStore.getState().wpm;
+
+            sessionStartTimeRef.current = null;
+            wordsReadInSessionRef.current = 0;
+            multipliersSumInSessionRef.current = 0;
+            fullSessionStartTimeRef.current = null;
+            totalWordsInFullSessionRef.current = 0;
+            sessionBookIdRef.current = null;
+            lastCountedRsvpIndexRef.current = null;
 
             if (totalWordsRead > 0 && fullDurationMs > 0) {
                 const durationSeconds = Math.round(fullDurationMs / 1000);
@@ -138,61 +185,37 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
             }
 
             // Only save if duration > 5 seconds
-            if (durationMs > 5000 && wordsReadInSessionRef.current > 0) {
-                const sessionPayload = {
-                    bookId: sessionBookIdRef.current,
-                    bookTitle: sessionBookTitleRef.current,
-                    startTime: sessionStartTimeRef.current,
-                    endTime: Date.now(),
-                    durationSeconds: Math.round(durationMs / 1000),
-                    startWordIndex: sessionStartIndexRef.current || 0,
-                    endWordIndex: lastRsvpIndexRef.current,
-                    wordsRead: wordsReadInSessionRef.current,
-                    type: sessionType
-                };
-                setSessions(prev => mergeSessionIntoAggregates(prev, sessionPayload));
-                storageProvider.logReadingSession(sessionPayload)
-                    .then(async () => {
-                        const idToUpdate = sessionBookIdRef.current;
-                        const bookRecord = idToUpdate ? library.find(b => b.id === idToUpdate) : undefined;
-                        if (bookRecord && idToUpdate) {
-                            const expectedWordsThisSession = multipliersSumInSessionRef.current;
-                            const cumulativeWords = (bookRecord.progress.cumulativeWordsRead || 0) + wordsReadInSessionRef.current;
-                            const cumulativeExpected = (bookRecord.progress.cumulativeExpectedWords || 0) + expectedWordsThisSession;
-                            const cumulativeDuration = (bookRecord.progress.cumulativeDurationSeconds || 0) + Math.round(durationMs / 1000);
-
-                            await storageProvider.updateBookStats(idToUpdate, {
-                                cumulativeWordsRead: cumulativeWords,
-                                cumulativeExpectedWords: cumulativeExpected,
-                                cumulativeDurationSeconds: cumulativeDuration
-                            });
-
-                            setLibrary(prev => prev.map(b => b.id === idToUpdate ? {
-                                ...b,
-                                progress: {
-                                    ...b.progress,
-                                    wordIndex: currentIndex,
-                                    cumulativeWordsRead: cumulativeWords,
-                                    cumulativeExpectedWords: cumulativeExpected,
-                                    cumulativeDurationSeconds: cumulativeDuration
-                                }
-                            } : b));
-                        }
-                    })
-                    .catch(err => console.error("Failed to save session", err));
+            if (durationMs > 5000 && savedWordsRead > 0) {
+                const durationSeconds = Math.round(durationMs / 1000);
+                commitSession(
+                    storageProvider,
+                    {
+                        bookId: savedBookId,
+                        bookTitle: savedTitle,
+                        startTime: savedStartTime,
+                        endTime: now,
+                        durationSeconds,
+                        startWordIndex: savedStartIndex,
+                        endWordIndex: savedEndIndex,
+                        wordsRead: savedWordsRead,
+                        type: sessionType,
+                    },
+                    savedExpectedWords,
+                    durationSeconds
+                );
             }
-
-            sessionStartTimeRef.current = null;
-            wordsReadInSessionRef.current = 0;
-            fullSessionStartTimeRef.current = null;
-            totalWordsInFullSessionRef.current = 0;
-            sessionBookIdRef.current = null;
         }
-    }, [isPlaying, activePlaybackType, currentBookId, storageProvider, currentIndex, bookTitle, library, setLibrary, setSessions, wpm]);
+    }, [isPlaying, activePlaybackType, currentBookId, storageProvider]);
 
     // Track words read and multipliers (handles both single-word and line-at-a-time steps)
     useEffect(() => {
         if (isPlaying && !isHoldPaused && !isChapterBreak) {
+            // Avoid double-counting the same index when unrelated deps change, while
+            // still counting the starting word when playback first begins (ref is null).
+            if (lastCountedRsvpIndexRef.current === currentIndex) return;
+
+            const { words } = useReaderStore.getState();
+            const { rsvpSettings } = useSettingsStore.getState();
             const prevIndex = lastRsvpIndexRef.current;
             const delta = currentIndex - prevIndex;
             const stepWords = delta > 1 && delta <= 60 ? delta : 1;
@@ -212,6 +235,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
             }
 
             lastRsvpIndexRef.current = currentIndex;
+            lastCountedRsvpIndexRef.current = currentIndex;
             wordsReadInSessionRef.current += stepWords;
             totalWordsInFullSessionRef.current += stepWords;
 
@@ -219,18 +243,16 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
             const now = Date.now();
             if (sessionStartTimeRef.current && now - lastSessionSaveTimeRef.current > 60000 && storageProvider && sessionBookIdRef.current) {
                 const durationMs = now - sessionStartTimeRef.current;
-                if (wordsReadInSessionRef.current > 0) {
-                    storageProvider.logReadingSession({
-                        bookId: sessionBookIdRef.current,
-                        bookTitle: sessionBookTitleRef.current,
-                        startTime: sessionStartTimeRef.current,
-                        endTime: Date.now(),
-                        durationSeconds: Math.round(durationMs / 1000),
-                        startWordIndex: sessionStartIndexRef.current || 0,
-                        endWordIndex: lastRsvpIndexRef.current,
-                        wordsRead: wordsReadInSessionRef.current,
-                        type: sessionTypeRef.current
-                    }).catch(err => console.error("Failed to save periodic playback session", err));
+                const savedWordsRead = wordsReadInSessionRef.current;
+                if (savedWordsRead > 0) {
+                    const durationSeconds = Math.round(durationMs / 1000);
+                    const savedExpectedWords = multipliersSumInSessionRef.current;
+                    const savedBookId = sessionBookIdRef.current;
+                    const savedTitle = sessionBookTitleRef.current;
+                    const savedStartTime = sessionStartTimeRef.current;
+                    const savedStartIndex = sessionStartIndexRef.current || 0;
+                    const savedEndIndex = lastRsvpIndexRef.current;
+                    const savedType = sessionTypeRef.current;
 
                     // Reset stats for the next chunk
                     sessionStartTimeRef.current = now;
@@ -238,10 +260,27 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                     sessionStartIndexRef.current = currentIndex;
                     wordsReadInSessionRef.current = 0;
                     multipliersSumInSessionRef.current = 0;
+
+                    commitSession(
+                        storageProvider,
+                        {
+                            bookId: savedBookId,
+                            bookTitle: savedTitle,
+                            startTime: savedStartTime,
+                            endTime: now,
+                            durationSeconds,
+                            startWordIndex: savedStartIndex,
+                            endWordIndex: savedEndIndex,
+                            wordsRead: savedWordsRead,
+                            type: savedType,
+                        },
+                        savedExpectedWords,
+                        durationSeconds
+                    );
                 }
             }
         }
-    }, [currentIndex, isPlaying, isHoldPaused, isChapterBreak, words, rsvpSettings, storageProvider, currentBookId, bookTitle, library, setLibrary, setSessions]);
+    }, [currentIndex, isPlaying, isHoldPaused, isChapterBreak, storageProvider]);
 
     // Track Static Page (Paginated / Trace) Session Lifecycle
     useEffect(() => {
@@ -276,45 +315,10 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
 - Words: ${wordsRead}`);
 
                 const savedBookId = paginatedBookIdRef.current;
-                const sessionPayload = {
-                    bookId: savedBookId,
-                    bookTitle: paginatedBookTitleRef.current,
-                    // Real start of the reading stretch, not now-minus-duration:
-                    // duration excludes idle time, so deriving it would shift the
-                    // session later than it happened.
-                    startTime: paginatedWindowStartTimeRef.current ?? (Date.now() - totalDurationMs),
-                    endTime: Date.now(),
-                    durationSeconds,
-                    startWordIndex: paginatedSessionStartIndexRef.current || 0,
-                    endWordIndex: lastPaginatedIndexRef.current,
-                    wordsRead: wordsRead,
-                    type: loggedType
-                };
-                setSessions(prev => mergeSessionIntoAggregates(prev, sessionPayload));
-                storageProvider.logReadingSession(sessionPayload).then(async () => {
-                    const bookRecord = library.find(b => b.id === savedBookId);
-                    if (bookRecord) {
-                        const cumulativeWords = (bookRecord.progress.cumulativeWordsRead || 0) + wordsRead;
-                        const cumulativeExpected = (bookRecord.progress.cumulativeExpectedWords || 0) + wordsRead;
-                        const cumulativeDuration = (bookRecord.progress.cumulativeDurationSeconds || 0) + Math.round(totalDurationMs / 1000);
-
-                        await storageProvider.updateBookStats(savedBookId, {
-                            cumulativeWordsRead: cumulativeWords,
-                            cumulativeExpectedWords: cumulativeExpected,
-                            cumulativeDurationSeconds: cumulativeDuration
-                        });
-
-                        setLibrary(prev => prev.map(b => b.id === savedBookId ? {
-                            ...b,
-                            progress: {
-                                ...b.progress,
-                                cumulativeWordsRead: cumulativeWords,
-                                cumulativeExpectedWords: cumulativeExpected,
-                                cumulativeDurationSeconds: cumulativeDuration
-                            }
-                        } : b));
-                    }
-                }).catch(err => console.error("Failed to save static reading session", err));
+                const savedTitle = paginatedBookTitleRef.current;
+                const savedStartTime = paginatedWindowStartTimeRef.current ?? (Date.now() - totalDurationMs);
+                const savedStartIndex = paginatedSessionStartIndexRef.current || 0;
+                const savedEndIndex = lastPaginatedIndexRef.current;
 
                 // Reset stats as the session is officially finished
                 paginatedWordsReadRef.current = 0;
@@ -323,6 +327,26 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                 traceActiveDurationMsRef.current = 0;
                 lastTraceMoveTimeRef.current = null;
                 paginatedWindowStartTimeRef.current = null;
+
+                commitSession(
+                    storageProvider,
+                    {
+                        bookId: savedBookId,
+                        bookTitle: savedTitle,
+                        // Real start of the reading stretch, not now-minus-duration:
+                        // duration excludes idle time, so deriving it would shift the
+                        // session later than it happened.
+                        startTime: savedStartTime,
+                        endTime: Date.now(),
+                        durationSeconds,
+                        startWordIndex: savedStartIndex,
+                        endWordIndex: savedEndIndex,
+                        wordsRead,
+                        type: loggedType,
+                    },
+                    wordsRead,
+                    durationSeconds
+                );
             } else if (isFinishingSession) {
                 // Mode/Book changed but not enough words to log, still reset
                 paginatedWordsReadRef.current = 0;
@@ -337,6 +361,7 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
         }
 
         if (isPaginatedTrulyActive && paginatedSessionStartTimeRef.current === null) {
+            const reader = useReaderStore.getState();
             // Starting or Resuming active segment
             paginatedSessionStartTimeRef.current = Date.now();
             paginatedSessionTypeRef.current = activeStaticType;
@@ -345,20 +370,19 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
             // If this is a fresh start (not just a visibility resume), reset stats
             if (paginatedBookIdRef.current !== currentBookId) {
                 paginatedWordsReadRef.current = 0;
-                paginatedSessionStartIndexRef.current = currentIndex;
-                lastPaginatedIndexRef.current = currentIndex;
-                paginatedMaxIndexReachedRef.current = currentIndex;
+                paginatedSessionStartIndexRef.current = reader.currentIndex;
+                lastPaginatedIndexRef.current = reader.currentIndex;
+                paginatedMaxIndexReachedRef.current = reader.currentIndex;
                 lastPaginatedSaveTimeRef.current = Date.now();
                 paginatedBookIdRef.current = currentBookId;
-                paginatedBookTitleRef.current = bookTitle;
+                paginatedBookTitleRef.current = reader.bookTitle;
                 paginatedAccumulatedDurationMsRef.current = 0;
                 traceActiveDurationMsRef.current = 0;
                 lastTraceMoveTimeRef.current = null;
                 paginatedWindowStartTimeRef.current = activeStaticType === 'trace' ? null : Date.now();
             }
         }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isPlaying, isReadingAloud, activeStaticType, currentBookId, storageProvider, bookTitle, setSessions, isDocumentVisible]);
+    }, [isPlaying, isReadingAloud, activeStaticType, currentBookId, storageProvider, isDocumentVisible]);
 
     // Track Static Page (Paginated / Trace) Words Read
     useEffect(() => {
@@ -416,44 +440,12 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                 console.log(`[${loggedType === 'trace' ? 'Trace' : 'Paginated'} Session] Periodic Form Finished:
 - Duration: ${durationSeconds}s
 - Words: ${wordsRead}`);
-                
+
                 const savedBookId = paginatedBookIdRef.current;
-                const sessionPayload = {
-                    bookId: savedBookId,
-                    bookTitle: paginatedBookTitleRef.current,
-                    startTime: paginatedWindowStartTimeRef.current ?? (Date.now() - durationMs),
-                    endTime: Date.now(),
-                    durationSeconds,
-                    startWordIndex: paginatedSessionStartIndexRef.current || 0,
-                    endWordIndex: lastPaginatedIndexRef.current,
-                    wordsRead: wordsRead,
-                    type: loggedType
-                };
-                setSessions(prev => mergeSessionIntoAggregates(prev, sessionPayload));
-                storageProvider.logReadingSession(sessionPayload).then(async () => {
-                    const bookRecord = library.find(b => b.id === savedBookId);
-                    if (bookRecord) {
-                        const cumulativeWords = (bookRecord.progress.cumulativeWordsRead || 0) + wordsRead;
-                        const cumulativeExpected = (bookRecord.progress.cumulativeExpectedWords || 0) + wordsRead;
-                        const cumulativeDuration = (bookRecord.progress.cumulativeDurationSeconds || 0) + Math.round(durationMs / 1000);
-
-                        await storageProvider.updateBookStats(savedBookId, {
-                            cumulativeWordsRead: cumulativeWords,
-                            cumulativeExpectedWords: cumulativeExpected,
-                            cumulativeDurationSeconds: cumulativeDuration
-                        });
-
-                        setLibrary(prev => prev.map(b => b.id === savedBookId ? {
-                            ...b,
-                            progress: {
-                                ...b.progress,
-                                cumulativeWordsRead: cumulativeWords,
-                                cumulativeExpectedWords: cumulativeExpected,
-                                cumulativeDurationSeconds: cumulativeDuration
-                            }
-                        } : b));
-                    }
-                }).catch(err => console.error("Failed to save periodic static reading session", err));
+                const savedTitle = paginatedBookTitleRef.current;
+                const savedStartTime = paginatedWindowStartTimeRef.current ?? (Date.now() - durationMs);
+                const savedStartIndex = paginatedSessionStartIndexRef.current || 0;
+                const savedEndIndex = lastPaginatedIndexRef.current;
 
                 paginatedSessionStartTimeRef.current = now;
                 lastPaginatedSaveTimeRef.current = now;
@@ -464,12 +456,29 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
                 // The next chunk starts where this one ended, keeping the
                 // logged stretches contiguous rather than overlapping.
                 paginatedWindowStartTimeRef.current = loggedType === 'trace' ? null : now;
+
+                commitSession(
+                    storageProvider,
+                    {
+                        bookId: savedBookId,
+                        bookTitle: savedTitle,
+                        startTime: savedStartTime,
+                        endTime: now,
+                        durationSeconds,
+                        startWordIndex: savedStartIndex,
+                        endWordIndex: savedEndIndex,
+                        wordsRead,
+                        type: loggedType,
+                    },
+                    wordsRead,
+                    durationSeconds
+                );
             }
         }
-    }, [currentIndex, isPlaying, isReadingAloud, currentBookId, storageProvider, bookTitle, library, setLibrary, setSessions, isDocumentVisible]);
+    }, [currentIndex, isPlaying, isReadingAloud, currentBookId, storageProvider, isDocumentVisible]);
 
-    // Flush any unsaved Trace/Paginated stretch on unmount so short active
-    // reading stretches aren't dropped if the reader closes before 100 words.
+    // Flush any unsaved active or static reading stretch on unmount so short
+    // reading stretches aren't dropped on close/navigation.
     const latestStorageRef = useRef(storageProvider);
     useEffect(() => {
         latestStorageRef.current = storageProvider;
@@ -478,33 +487,76 @@ export function useReadingSession(storageProvider: FirestoreStorage | null) {
     useEffect(() => {
         return () => {
             const sp = latestStorageRef.current;
+            if (!sp) return;
+
+            const now = Date.now();
+            if (sessionStartTimeRef.current !== null && sessionBookIdRef.current && wordsReadInSessionRef.current > 0) {
+                const durationMs = now - sessionStartTimeRef.current;
+                if (durationMs > 5000) {
+                    const durationSeconds = Math.round(durationMs / 1000);
+                    commitSession(
+                        sp,
+                        {
+                            bookId: sessionBookIdRef.current,
+                            bookTitle: sessionBookTitleRef.current,
+                            startTime: sessionStartTimeRef.current,
+                            endTime: now,
+                            durationSeconds,
+                            startWordIndex: sessionStartIndexRef.current || 0,
+                            endWordIndex: lastRsvpIndexRef.current,
+                            wordsRead: wordsReadInSessionRef.current,
+                            type: sessionTypeRef.current,
+                        },
+                        multipliersSumInSessionRef.current,
+                        durationSeconds
+                    );
+                }
+                sessionStartTimeRef.current = null;
+                wordsReadInSessionRef.current = 0;
+                multipliersSumInSessionRef.current = 0;
+                fullSessionStartTimeRef.current = null;
+                totalWordsInFullSessionRef.current = 0;
+                sessionBookIdRef.current = null;
+                lastCountedRsvpIndexRef.current = null;
+            }
+
             const loggedType = paginatedSessionTypeRef.current;
             const wordsRead = paginatedWordsReadRef.current;
             const savedBookId = paginatedBookIdRef.current;
-            if (!sp || !savedBookId || wordsRead <= 0) return;
+            if (!savedBookId || wordsRead <= 0) return;
 
-            const totalDurationMs = loggedType === 'trace'
-                ? traceActiveDurationMsRef.current
-                : paginatedAccumulatedDurationMsRef.current;
+            const totalDurationMs = getEffectiveStaticDurationMs(loggedType);
             const hasActiveTime = loggedType === 'paginated' || totalDurationMs >= 1000;
             if (!hasActiveTime) return;
 
             const durationSeconds = Math.round(totalDurationMs / 1000);
-            sp.logReadingSession({
-                bookId: savedBookId,
-                bookTitle: paginatedBookTitleRef.current,
-                startTime: paginatedWindowStartTimeRef.current ?? (Date.now() - totalDurationMs),
-                endTime: Date.now(),
-                durationSeconds,
-                startWordIndex: paginatedSessionStartIndexRef.current || 0,
-                endWordIndex: lastPaginatedIndexRef.current,
-                wordsRead,
-                type: loggedType,
-            }).catch(err => console.error("Failed to flush static reading session on unmount", err));
+            const savedTitle = paginatedBookTitleRef.current;
+            const savedStartTime = paginatedWindowStartTimeRef.current ?? (now - totalDurationMs);
+            const savedStartIndex = paginatedSessionStartIndexRef.current || 0;
+            const savedEndIndex = lastPaginatedIndexRef.current;
 
             paginatedWordsReadRef.current = 0;
             traceActiveDurationMsRef.current = 0;
             paginatedAccumulatedDurationMsRef.current = 0;
+            paginatedSessionStartTimeRef.current = null;
+            paginatedBookIdRef.current = null;
+
+            commitSession(
+                sp,
+                {
+                    bookId: savedBookId,
+                    bookTitle: savedTitle,
+                    startTime: savedStartTime,
+                    endTime: now,
+                    durationSeconds,
+                    startWordIndex: savedStartIndex,
+                    endWordIndex: savedEndIndex,
+                    wordsRead,
+                    type: loggedType,
+                },
+                wordsRead,
+                durationSeconds
+            );
         };
     }, []);
 

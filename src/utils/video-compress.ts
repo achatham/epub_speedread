@@ -56,12 +56,19 @@ export function shouldCompressVideo(
   return sizeBytes > thresholdBytes;
 }
 
+let cachedCompressionSupport: boolean | null = null;
+
 export function supportsClientVideoCompression(): boolean {
+  if (cachedCompressionSupport !== null) {
+    return cachedCompressionSupport;
+  }
   if (typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
+    cachedCompressionSupport = false;
     return false;
   }
   const canvas = document.createElement('canvas');
-  return typeof canvas.captureStream === 'function';
+  cachedCompressionSupport = typeof canvas.captureStream === 'function';
+  return cachedCompressionSupport;
 }
 
 function pickCompressionMimeType(): string {
@@ -115,12 +122,28 @@ export async function compressVideo(
   let recorder: MediaRecorder | null = null;
   let rafId: number | null = null;
   let aborted = false;
+  let onAbort: (() => void) | null = null;
 
   const cleanup = () => {
+    if (onAbort && options.signal) {
+      options.signal.removeEventListener('abort', onAbort);
+      onAbort = null;
+    }
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        recorder.onerror = null;
+        recorder.stop();
+      } catch {
+        // ignore recorder teardown errors
+      }
+    }
+    recorder = null;
     if (stream) {
       stream.getTracks().forEach((t) => t.stop());
       stream = null;
@@ -178,7 +201,7 @@ export async function compressVideo(
       recorder.onerror = () => reject(new Error('MediaRecorder failed during compression'));
     });
 
-    const onAbort = () => {
+    onAbort = () => {
       aborted = true;
       if (recorder && recorder.state !== 'inactive') {
         recorder.stop();
@@ -213,7 +236,6 @@ export async function compressVideo(
     rafId = requestAnimationFrame(drawFrame);
 
     const outputBlob = await done;
-    options.signal?.removeEventListener('abort', onAbort);
 
     if (aborted) {
       throw new DOMException('Aborted', 'AbortError');

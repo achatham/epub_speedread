@@ -98,8 +98,31 @@ function getListMarker(li: Element): string {
 const CLOSING_CHARS = '\'\\"\’”»›\\)\\]\\}';
 const OPENING_CHARS = '\'\\"\‘“«‹\\(\\[\\{';
 const PERIOD_REGEX = new RegExp(`[.!?][${CLOSING_CHARS}]*$`);
+const ELLIPSIS_END_REGEX = new RegExp(`(?:\\.\\.\\.|…)[${CLOSING_CHARS}]*$`);
 const COMMA_REGEX = new RegExp(`[,;:][${CLOSING_CHARS}]*$`);
 const TRAILING_PAUSE_CHARS_REGEX = new RegExp(`["”’\'»›\\)\\]\\}]$`);
+
+function markSentenceStarts(words: WordData[]): void {
+  for (let i = 0; i < words.length; i++) {
+    if (i === 0 || words[i].isParagraphStart) {
+      words[i].isSentenceStart = true;
+      continue;
+    }
+
+    // Never treat punctuation-only tokens (e.g. dots in ". . .", closing quotes, dashes)
+    // as the start of a new sentence.
+    if (!/[\p{L}\p{N}]/u.test(words[i].text)) {
+      continue;
+    }
+
+    // Check previous word for punctuation (ignoring ellipses and lone dots from ". . .").
+    const prevWord = words[i - 1].text;
+    const isEllipsisOrLoneDot = ELLIPSIS_END_REGEX.test(prevWord) || prevWord === '.';
+    if (!isEllipsisOrLoneDot && PERIOD_REGEX.test(prevWord) && !isAbbreviation(prevWord)) {
+      words[i].isSentenceStart = true;
+    }
+  }
+}
 
 const ABBREVIATIONS = [
   'Mr', 'Mrs', 'Ms', 'Dr', 'Prof', 'Sr', 'Jr', 'St', 'Rd', 'Ave', 'Blvd',
@@ -554,27 +577,7 @@ export function extractWordsFromDoc(doc: Document, options: ExtractOptions = {})
     flush(); // Final flush
   }
 
-  // Post-process for Sentence Starts
-  for (let i = 0; i < words.length; i++) {
-    if (i === 0 || words[i].isParagraphStart) {
-      words[i].isSentenceStart = true;
-      continue;
-    }
-
-    // Never treat punctuation-only tokens (e.g. dots in ". . .", closing quotes, dashes)
-    // as the start of a new sentence.
-    if (!/[\p{L}\p{N}]/u.test(words[i].text)) {
-      continue;
-    }
-
-    // Check previous word for punctuation (ignoring ellipses and lone dots from ". . .").
-    const prevWord = words[i - 1].text;
-    const isEllipsisOrLoneDot = /(?:\.\.\.|…)['")\]]*$/.test(prevWord) || prevWord === '.';
-    if (!isEllipsisOrLoneDot && /[.!?]['")\]]*$/.test(prevWord) && !isAbbreviation(prevWord)) {
-      words[i].isSentenceStart = true;
-    }
-  }
-
+  markSentenceStarts(words);
   return words;
 }
 
@@ -595,24 +598,7 @@ export function extractWordsFromText(text: string): WordData[] {
     });
   });
 
-  // Post-process for Sentence Starts
-  for (let i = 0; i < allWords.length; i++) {
-    if (i === 0 || allWords[i].isParagraphStart) {
-      allWords[i].isSentenceStart = true;
-      continue;
-    }
-
-    if (!/[\p{L}\p{N}]/u.test(allWords[i].text)) {
-      continue;
-    }
-
-    const prevWord = allWords[i - 1].text;
-    const isEllipsisOrLoneDot = /(?:\.\.\.|…)['")\]]*$/.test(prevWord) || prevWord === '.';
-    if (!isEllipsisOrLoneDot && /[.!?]['")\]]*$/.test(prevWord) && !isAbbreviation(prevWord)) {
-      allWords[i].isSentenceStart = true;
-    }
-  }
-
+  markSentenceStarts(allWords);
   return allWords;
 }
 
@@ -691,41 +677,6 @@ export function chunkWordsByCharLimit(words: WordData[], maxChars: number = 1900
   return chunks;
 }
 
-export function chunkWordsByParagraph(words: WordData[], minWords: number = 300): TextChunk[] {
-  const chunks: TextChunk[] = [];
-  let currentChunkWords: string[] = [];
-  let count = 0;
-  let chunkStartIndex = 0;
-
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
-    if (word.isParagraphStart && count >= minWords) {
-      if (currentChunkWords.length > 0) {
-        chunks.push({
-          text: currentChunkWords.join(' '),
-          startIndex: chunkStartIndex,
-          wordCount: count
-        });
-        currentChunkWords = [];
-        count = 0;
-        chunkStartIndex = i;
-      }
-    }
-    currentChunkWords.push(word.text);
-    count++;
-  }
-
-  if (currentChunkWords.length > 0) {
-    chunks.push({
-      text: currentChunkWords.join(' '),
-      startIndex: chunkStartIndex,
-      wordCount: count
-    });
-  }
-
-  return chunks;
-}
-
 /**
  * Chunks raw text into blocks based on character limit, 
  * attempting to break only at sentence boundaries.
@@ -762,52 +713,6 @@ export function chunkTextByCharLimit(text: string, maxChars: number = 1900): Tex
   if (currentText.trim()) {
     chunks.push({
       text: currentText.trim(),
-      startIndex: chunkStartIndex,
-      wordCount: currentWordCount
-    });
-  }
-
-  return chunks;
-}
-
-export function chunkTextByParagraph(text: string, minWords: number = 300): TextChunk[] {
-  // Split by paragraph markers
-  const paragraphs = text.split(/\n+/);
-  const chunks: TextChunk[] = [];
-  let currentChunk: string[] = [];
-  let currentWordCount = 0;
-  let chunkStartIndex = 0;
-  let totalWordIndex = 0;
-
-  for (const para of paragraphs) {
-    const trimmedPara = para.trim();
-    if (!trimmedPara) {
-      // Still need to account for the split result in some way? 
-      // For simple text split, words are what matter.
-      continue;
-    }
-
-    const wordsInPara = trimmedPara.split(/\s+/).filter(w => w.length > 0);
-
-    if (currentWordCount >= minWords && currentChunk.length > 0) {
-      chunks.push({
-        text: currentChunk.join('\n\n'),
-        startIndex: chunkStartIndex,
-        wordCount: currentWordCount
-      });
-      currentChunk = [];
-      chunkStartIndex = totalWordIndex;
-      currentWordCount = 0;
-    }
-
-    currentChunk.push(trimmedPara);
-    currentWordCount += wordsInPara.length;
-    totalWordIndex += wordsInPara.length;
-  }
-
-  if (currentChunk.length > 0) {
-    chunks.push({
-      text: currentChunk.join('\n\n'),
       startIndex: chunkStartIndex,
       wordCount: currentWordCount
     });

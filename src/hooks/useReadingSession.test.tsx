@@ -302,3 +302,132 @@ describe('useReadingSession Trace Active-Only Timing & Mode Separation', () => {
         expect(spotlightSessions[0].durationSeconds).toBe(6);
     });
 });
+
+describe('useReadingSession RSVP stop, mid-playback library updates, and periodic save', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.useFakeTimers();
+
+        useReaderStore.setState({
+            isPlaying: false,
+            isHoldPaused: false,
+            isChapterBreak: false,
+            currentIndex: 0,
+            words: Array(1000).fill({ text: 'word' }),
+            bookTitle: 'Test Book',
+            isReadingAloud: false,
+            currentBookId: 'test-book-id',
+        });
+
+        useLibraryStore.setState({
+            library: [{
+                id: 'test-book-id',
+                meta: { title: 'Test Book' },
+                progress: { cumulativeWordsRead: 0, cumulativeExpectedWords: 0, cumulativeDurationSeconds: 0 },
+            } as any],
+            sessions: [],
+        });
+
+        useSettingsStore.setState({
+            wpm: 300,
+            readingMode: 'rsvp',
+            rsvpSettings: {} as any,
+        });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('calls updateBookStats with non-zero cumulative words and expected words on RSVP stop', async () => {
+        const start = Date.now();
+        const { unmount } = renderHook(() => useReadingSession(mockStorageProvider as any));
+
+        act(() => {
+            useReaderStore.setState({ isPlaying: true, currentIndex: 0 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 3_000);
+            useReaderStore.setState({ currentIndex: 1 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 6_000);
+            useReaderStore.setState({ currentIndex: 2 });
+        });
+        act(() => {
+            useReaderStore.setState({ isPlaying: false });
+        });
+
+        await Promise.resolve();
+        unmount();
+
+        expect(mockStorageProvider.logReadingSession).toHaveBeenCalledTimes(1);
+        expect(mockStorageProvider.updateBookStats).toHaveBeenCalledTimes(1);
+        const [bookId, stats] = mockStorageProvider.updateBookStats.mock.calls[0];
+        expect(bookId).toBe('test-book-id');
+        expect(stats.cumulativeWordsRead).toBe(3);
+        expect(stats.cumulativeExpectedWords).toBeGreaterThan(0);
+        expect(stats.cumulativeDurationSeconds).toBe(6);
+    });
+
+    it('does not add phantom words when library updates mid-playback', () => {
+        const start = Date.now();
+        const { unmount } = renderHook(() => useReadingSession(mockStorageProvider as any));
+
+        act(() => {
+            useReaderStore.setState({ isPlaying: true, currentIndex: 0 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 2_000);
+            useReaderStore.setState({ currentIndex: 1 });
+        });
+        act(() => {
+            useLibraryStore.setState({
+                library: [{
+                    id: 'test-book-id',
+                    meta: { title: 'Test Book' },
+                    progress: { cumulativeWordsRead: 10, cumulativeExpectedWords: 10, cumulativeDurationSeconds: 20 },
+                } as any],
+            });
+        });
+        act(() => {
+            vi.setSystemTime(start + 6_000);
+            useReaderStore.setState({ isPlaying: false });
+        });
+        unmount();
+
+        const rsvpSessions = mockStorageProvider.logReadingSession.mock.calls
+            .map(c => c[0])
+            .filter(s => s.type === 'rsvp');
+        expect(rsvpSessions).toHaveLength(1);
+        expect(rsvpSessions[0].wordsRead).toBe(2);
+    });
+
+    it('updates sessions state and calls updateBookStats on periodic 60s save', async () => {
+        const start = Date.now();
+        const { unmount } = renderHook(() => useReadingSession(mockStorageProvider as any));
+
+        act(() => {
+            useReaderStore.setState({ isPlaying: true, currentIndex: 0 });
+        });
+        act(() => {
+            vi.setSystemTime(start + 30_000);
+            useReaderStore.setState({ currentIndex: 1 });
+        });
+        expect(mockStorageProvider.logReadingSession).not.toHaveBeenCalled();
+
+        act(() => {
+            vi.setSystemTime(start + 61_000);
+            useReaderStore.setState({ currentIndex: 2 });
+        });
+
+        await Promise.resolve();
+        unmount();
+
+        expect(mockStorageProvider.logReadingSession).toHaveBeenCalledTimes(1);
+        expect(mockStorageProvider.updateBookStats).toHaveBeenCalledTimes(1);
+        expect(useLibraryStore.getState().sessions.length).toBeGreaterThan(0);
+        const totalLoggedWords = useLibraryStore.getState().sessions.reduce((sum, s) => sum + s.wordsRead, 0);
+        expect(totalLoggedWords).toBe(3);
+    });
+});

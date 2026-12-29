@@ -1,8 +1,14 @@
 import type { WordData } from './text-processing';
+import { findChapterBounds } from './navigation';
 
 export interface SentenceBounds {
   start: number;
   end: number;
+}
+
+function isEllipsisOrDotToken(word: WordData | undefined): boolean {
+  if (!word || word.isImage || word.isDivider) return false;
+  return /^(\.+|…)$/.test(word.text);
 }
 
 /**
@@ -17,7 +23,7 @@ export function getSentenceBounds(words: WordData[], index: number): SentenceBou
   while (
     start > 0 &&
     !words[start].isParagraphStart &&
-    (!words[start].isSentenceStart || isPunctuationOnlyToken(words[start]) || isPunctuationOnlyToken(words[start - 1]))
+    (!words[start].isSentenceStart || isPunctuationOnlyToken(words[start]) || isEllipsisOrDotToken(words[start - 1]))
   ) {
     start--;
   }
@@ -26,7 +32,7 @@ export function getSentenceBounds(words: WordData[], index: number): SentenceBou
   while (
     end < words.length - 1 &&
     !words[end + 1].isParagraphStart &&
-    (!words[end + 1].isSentenceStart || isPunctuationOnlyToken(words[end + 1]) || isPunctuationOnlyToken(words[end]))
+    (!words[end + 1].isSentenceStart || isPunctuationOnlyToken(words[end + 1]) || isEllipsisOrDotToken(words[end]))
   ) {
     end++;
   }
@@ -54,11 +60,7 @@ export function getRsvpContextWindow(
   if (words.length === 0) return { start: 0, end: 0, sentenceStart: 0 };
   const clamped = Math.max(0, Math.min(words.length - 1, currentIndex));
 
-  let chapterStart = 0;
-  for (const section of sections) {
-    if (section.startIndex <= clamped) chapterStart = section.startIndex;
-    else break;
-  }
+  const chapterStart = findChapterBounds(sections, words.length, clamped).start;
 
   const { start: sentenceStart } = getSentenceBounds(words, clamped);
   const boundedSentenceStart = Math.max(chapterStart, sentenceStart);
@@ -184,6 +186,31 @@ export function findWordIndexAtPoint(
   return picked;
 }
 
+/**
+ * Finds the closest word index in cached container-relative `wordRects` without
+ * triggering per-word DOM reflows.
+ */
+export function findWordIndexInWordRects(
+  wordRects: ReadonlyMap<number, WordRect>,
+  x: number,
+  y: number,
+  maxDistance: number,
+  yWeight: number = 1
+): number {
+  let picked = -1;
+  let pickedDistance = maxDistance;
+  for (const [idx, rect] of wordRects) {
+    const dx = Math.max(rect.left - x, 0, x - rect.right);
+    const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+    const distance = Math.hypot(dx, dy * yWeight);
+    if (distance < pickedDistance) {
+      pickedDistance = distance;
+      picked = idx;
+    }
+  }
+  return picked;
+}
+
 export interface WordRect {
   /** Coordinates relative to the measured page container. */
   top: number;
@@ -235,17 +262,19 @@ function measureSpanGlyphRect(span: Element): DOMRect | null {
 }
 
 /**
- * Single-pass DOM geometry measurement on a settled page: returns both exact
- * visual line bounds and a Map of per-word glyph rects so Spotlight & Trace
- * can glide a single GPU-composited highlight overlay in O(1) without DOM reads.
+ * Single-pass DOM geometry measurement on a settled page: returns visual line
+ * bounds, per-word glyph rects, and element references so Spotlight & Trace can
+ * update highlights in O(1) without repeated DOM queries or reflows.
  */
 export function measurePageGeometry(container: HTMLElement): {
   lines: VisualLine[];
   wordRects: Map<number, WordRect>;
+  wordElements: Map<number, Element>;
 } {
   const spans = container.querySelectorAll('[data-word-idx]');
   const wordRects = new Map<number, WordRect>();
-  if (spans.length === 0) return { lines: [], wordRects };
+  const wordElements = new Map<number, Element>();
+  if (spans.length === 0) return { lines: [], wordRects, wordElements };
 
   const containerRect = container.getBoundingClientRect();
   const lines: VisualLine[] = [];
@@ -254,6 +283,9 @@ export function measurePageGeometry(container: HTMLElement): {
   for (const span of spans) {
     const idx = Number(span.getAttribute('data-word-idx'));
     if (!Number.isFinite(idx)) continue;
+
+    // Cache element references before the empty-rect skip so JSDOM tests still resolve spans.
+    wordElements.set(idx, span);
 
     const rect = measureSpanGlyphRect(span);
     if (!rect || (rect.width === 0 && rect.height === 0)) continue;
@@ -305,16 +337,7 @@ export function measurePageGeometry(container: HTMLElement): {
     });
   }
 
-  return { lines, wordRects };
-}
-
-/**
- * Groups rendered `[data-word-idx]` spans inside `container` into visual lines
- * using their live client rects so line-at-a-time highlighting and stepping
- * match exact line wraps on any screen size, font, or margin.
- */
-export function measureVisualLines(container: HTMLElement): VisualLine[] {
-  return measurePageGeometry(container).lines;
+  return { lines, wordRects, wordElements };
 }
 
 /**
@@ -418,9 +441,11 @@ export function buildWordTraceUnits(
     }
 
     if (isPunctuationOnlyToken(w)) {
+      const isOpeningPunct = /^[“‘"([«‹¡¿]+$/.test(w.text);
       const prev = units.length > 0 ? units[units.length - 1] : null;
       const prevWord = prev ? words[prev.end] : undefined;
       const canAttachBack =
+        !isOpeningPunct &&
         prev !== null &&
         !w.isParagraphStart &&
         leadingPunctStart === null &&
@@ -501,7 +526,7 @@ export function buildPhraseChunks(
         if (!next || next.isImage || next.isDivider || next.isParagraphStart) {
           break;
         }
-        if (next.isSentenceStart && !isPunctuationOnlyToken(next) && !isPunctuationOnlyToken(words[runEnd])) {
+        if (next.isSentenceStart && !isPunctuationOnlyToken(next) && !isEllipsisOrDotToken(words[runEnd])) {
           break;
         }
         runEnd += 1;

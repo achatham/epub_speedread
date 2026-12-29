@@ -6,7 +6,23 @@ import { getGeminiApiKey, setGeminiApiKey as saveGeminiApiKey } from '../utils/g
 import { normalizeRsvpSettings } from '../utils/rsvp-settings';
 
 export type Theme = 'light' | 'dark' | 'bedtime';
-export type FontFamily = 'system' | 'serif' | 'mono' | 'opendyslexic' | 'atkinson';
+export type FontFamily = 'system' | 'inter' | 'roboto' | 'merriweather' | 'mono';
+
+export const FONT_FAMILY_CSS: Record<FontFamily, string> = {
+  system: 'ui-sans-serif, system-ui, sans-serif',
+  inter: 'Inter, ui-sans-serif, system-ui, sans-serif',
+  roboto: 'Roboto, ui-sans-serif, system-ui, sans-serif',
+  merriweather: 'Merriweather, "Georgia", "Times New Roman", serif',
+  mono: 'ui-monospace, "Courier New", monospace',
+};
+
+const VALID_FONT_FAMILIES = new Set<string>(Object.keys(FONT_FAMILY_CSS));
+
+export function normalizeFontFamily(value: unknown): FontFamily {
+  if (value === 'serif') return 'merriweather';
+  if (typeof value === 'string' && VALID_FONT_FAMILIES.has(value)) return value as FontFamily;
+  return 'system';
+}
 
 interface SettingsState {
   ttsSpeed: number;
@@ -107,14 +123,22 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'user_settings',
-      version: 1,
+      version: 2,
       // v0 -> v1: shorten the 3000ms chapter interlude that shipped as the
       // original default. Firestore-loaded settings get the same treatment in
       // App.tsx, otherwise a sync would put the old value straight back.
+      // v1 -> v2: align legacy fontFamily IDs ('serif' -> 'merriweather', unknown -> 'system').
       migrate: (persisted, version) => {
         const state = persisted as Partial<SettingsState> | undefined;
-        if (version >= 1 || !state?.rsvpSettings) return state;
-        return { ...state, rsvpSettings: normalizeRsvpSettings(state.rsvpSettings) };
+        if (!state) return state;
+        let next = state;
+        if (version < 1 && next.rsvpSettings) {
+          next = { ...next, rsvpSettings: normalizeRsvpSettings(next.rsvpSettings) };
+        }
+        if (version < 2 && next.fontFamily !== undefined) {
+          next = { ...next, fontFamily: normalizeFontFamily(next.fontFamily) };
+        }
+        return next;
       },
     }
   )

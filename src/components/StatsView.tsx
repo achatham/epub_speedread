@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { X, Clock, BookOpen, BarChart2, TrendingUp, Volume2, Library, Zap, Sun, Hand } from 'lucide-react';
 import type { ReadingSession, BookRecord } from '../utils/storage';
-import { getSessionKey, calculateFinishedBooks, getRangeThreshold, RANGE_LABELS, wordsToPages, getSessionWordsRead } from '../utils/stats';
+import { buildAggregatedSessions, calculateFinishedBooks, getRangeThreshold, RANGE_LABELS, wordsToPages, getSessionWordsRead } from '../utils/stats';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { BookProgressChart } from './stats/BookProgressChart';
 import { BooksReadChart } from './stats/BooksReadChart';
@@ -45,23 +45,7 @@ export function StatsView({
   }, [activeTab, timeRange]);
 
   // Perform a final in-memory aggregation to ensure UI never shows individual/duplicate records
-  const sessions = useMemo(() => {
-    const aggregatedMap = new Map<string, ReadingSession>();
-    for (const s of rawSessions) {
-      const key = getSessionKey(s);
-      const existing = aggregatedMap.get(key);
-      if (!existing) {
-        aggregatedMap.set(key, { ...s });
-      } else {
-        existing.endTime = Math.max(existing.endTime, s.endTime);
-        existing.startWordIndex = Math.min(existing.startWordIndex, s.startWordIndex);
-        existing.endWordIndex = Math.max(existing.endWordIndex, s.endWordIndex);
-        existing.wordsRead = (existing.wordsRead || 0) + (s.wordsRead || Math.max(0, s.endWordIndex - s.startWordIndex));
-        existing.durationSeconds += s.durationSeconds;
-      }
-    }
-    return Array.from(aggregatedMap.values()).sort((a, b) => b.startTime - a.startTime);
-  }, [rawSessions]);
+  const sessions = useMemo(() => buildAggregatedSessions(rawSessions), [rawSessions]);
 
   const bgClass = theme === 'bedtime' ? 'bg-black' : 'bg-white dark:bg-zinc-900';
   const textClass = theme === 'bedtime' ? 'text-stone-400' : 'text-zinc-900 dark:text-zinc-100';

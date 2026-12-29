@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
 interface DeviceLogicProps {
@@ -12,9 +12,6 @@ export function useDeviceLogic({ isPlaying, isReadingAloud, isSynthesizing }: De
     needRefresh: [needRefresh],
     updateServiceWorker,
   } = useRegisterSW();
-
-  const [rotationTrigger, setRotationTrigger] = useState(0);
-  const lastRotationTimeRef = useRef(0);
 
   // PWA Background Update
   useEffect(() => {
@@ -30,29 +27,4 @@ export function useDeviceLogic({ isPlaying, isReadingAloud, isSynthesizing }: De
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [needRefresh, isPlaying, isReadingAloud, isSynthesizing, updateServiceWorker]);
-
-  // Rotation Tracking
-  useEffect(() => {
-    const handleRotation = () => {
-      lastRotationTimeRef.current = Date.now();
-      setRotationTrigger(prev => prev + 1);
-    };
-
-    if (screen.orientation) {
-      screen.orientation.addEventListener('change', handleRotation);
-    }
-    window.addEventListener('orientationchange', handleRotation);
-
-    return () => {
-      if (screen.orientation) {
-        screen.orientation.removeEventListener('change', handleRotation);
-      }
-      window.removeEventListener('orientationchange', handleRotation);
-    };
-  }, []);
-
-  return {
-    rotationTrigger,
-    lastRotationTime: lastRotationTimeRef.current
-  };
 }

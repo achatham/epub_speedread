@@ -168,9 +168,25 @@ export function AiView({
       setIsPlayingAudio(false);
   };
 
+  const isMountedRef = useRef(true);
+  const synthSeqRef = useRef(0);
+
+  // Stop playback on unmount (AppModals conditionally unmounts AiView on close).
+  useEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+          isMountedRef.current = false;
+          if (audioRef.current) {
+              audioRef.current.stop();
+              audioRef.current = null;
+          }
+      };
+  }, []);
+
   // Stop playback when the view closes or the response it was reading changes.
   useEffect(() => {
       if (!isOpen) {
+          synthSeqRef.current++;
           if (audioRef.current) {
               audioRef.current.stop();
               audioRef.current = null;
@@ -180,6 +196,7 @@ export function AiView({
   }, [isOpen]);
 
   useEffect(() => {
+      synthSeqRef.current++;
       if (audioRef.current) {
           audioRef.current.stop();
           audioRef.current = null;
@@ -211,14 +228,21 @@ export function AiView({
 
   const handleToggleAudio = async () => {
       if (isPlayingAudio) {
+          synthSeqRef.current++;
           stopAudio();
       } else {
           if (!latestAnswer) return;
+          const seq = ++synthSeqRef.current;
           setIsPlayingAudio(true);
           const controller = await synthesizeSpeech(latestAnswer, ttsSpeed);
+          if (!isMountedRef.current || seq !== synthSeqRef.current) {
+              controller?.stop();
+              return;
+          }
           if (controller) {
               audioRef.current = controller;
               controller.onEnded = () => {
+                  if (!isMountedRef.current || seq !== synthSeqRef.current) return;
                   setIsPlayingAudio(false);
                   audioRef.current = null;
               };

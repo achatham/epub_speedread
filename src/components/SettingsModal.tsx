@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { X, Minus, Plus, Type, LogIn, LogOut, Cloud, Settings2, Terminal, Video } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { type RsvpSettings } from '../utils/storage';
-import { type FontFamily } from '../stores/useSettingsStore';
+import { FONT_FAMILY_CSS, type FontFamily } from '../stores/useSettingsStore';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -16,7 +16,7 @@ interface SettingsModalProps {
   autoLandscape: boolean;
   setAutoLandscape: (auto: boolean) => void;
   fontFamily: FontFamily;
-  setFontFamily: React.Dispatch<React.SetStateAction<FontFamily>>;
+  setFontFamily: (family: FontFamily) => void;
   rsvpSettings: RsvpSettings;
   setRsvpSettings: (settings: RsvpSettings) => void;
   apiSyncToken?: string;
@@ -154,21 +154,21 @@ export function SettingsModal({
                   Reader Font
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { id: 'system', label: 'System (Current)', style: { fontFamily: 'ui-sans-serif, system-ui, sans-serif' } },
-                    { id: 'inter', label: 'Inter', style: { fontFamily: 'Inter, sans-serif' } },
-                    { id: 'roboto', label: 'Roboto', style: { fontFamily: 'Roboto, sans-serif' } },
-                    { id: 'merriweather', label: 'Serif', style: { fontFamily: 'Merriweather, serif' } },
-                    { id: 'mono', label: 'Monospace', style: { fontFamily: 'monospace' } },
-                  ].map((font) => (
+                  {([
+                    { id: 'system', label: 'System (Current)' },
+                    { id: 'inter', label: 'Inter' },
+                    { id: 'roboto', label: 'Roboto' },
+                    { id: 'merriweather', label: 'Serif' },
+                    { id: 'mono', label: 'Monospace' },
+                  ] satisfies { id: FontFamily; label: string }[]).map((font) => (
                     <button
                       key={font.id}
-                      onClick={() => setFontFamily(font.id as FontFamily)}
+                      onClick={() => setFontFamily(font.id)}
                       className={`p-3 text-sm rounded-lg border text-left transition-all ${fontFamily === font.id
                         ? 'border-zinc-900 dark:border-zinc-100 bg-zinc-50 dark:bg-zinc-800/50 ring-1 ring-zinc-900 dark:ring-zinc-100'
                         : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500'
                         }`}
-                      style={font.style}
+                      style={{ fontFamily: FONT_FAMILY_CSS[font.id] }}
                     >
                       {font.label}
                     </button>
@@ -242,7 +242,9 @@ export function SettingsModal({
                       />
                       <button 
                         onClick={() => {
-                          const secret = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+                          const bytes = new Uint8Array(24);
+                          crypto.getRandomValues(bytes);
+                          const secret = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
                           setApiSyncToken(`${user.uid}-${secret}`);
                         }}
                         className="px-3 py-2 text-xs font-medium bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 rounded-md hover:opacity-90 whitespace-nowrap"
@@ -423,7 +425,7 @@ function RsvpControl({
           <div className="text-sm font-medium">{label}</div>
           <div className="text-[10px] opacity-50">{description}</div>
         </div>
-        <div className="text-sm font-mono font-bold">{value.toFixed(unit === 'ms' ? 0 : 2)}{unit}</div>
+        <div className="text-sm font-mono font-bold">{Number.isInteger(step) ? String(value) : value.toFixed(2)}{unit}</div>
       </div>
       <input
         type="range"

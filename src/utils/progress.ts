@@ -40,27 +40,46 @@ const MAX_TRACKED_BOOKS = 50;
 
 type ProgressMap = Record<string, LocalProgress>;
 
+let cachedRaw: string | null = null;
+let cachedMap: ProgressMap | null = null;
+
 function readMap(): ProgressMap {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) {
+      cachedRaw = null;
+      cachedMap = null;
+      return {};
+    }
+    if (raw === cachedRaw && cachedMap) {
+      return cachedMap;
+    }
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed as ProgressMap : {};
+    const map = parsed && typeof parsed === 'object' ? parsed as ProgressMap : {};
+    cachedRaw = raw;
+    cachedMap = map;
+    return map;
   } catch {
+    cachedRaw = null;
+    cachedMap = null;
     return {};
   }
 }
 
 function writeMap(map: ProgressMap): void {
   try {
-    const ids = Object.keys(map);
+    let next = map;
+    const ids = Object.keys(next);
     if (ids.length > MAX_TRACKED_BOOKS) {
       const keep = ids
-        .sort((a, b) => (map[b].reachedAt || 0) - (map[a].reachedAt || 0))
+        .sort((a, b) => (next[b].reachedAt || 0) - (next[a].reachedAt || 0))
         .slice(0, MAX_TRACKED_BOOKS);
-      map = Object.fromEntries(keep.map(id => [id, map[id]]));
+      next = Object.fromEntries(keep.map(id => [id, next[id]]));
     }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    const json = JSON.stringify(next);
+    localStorage.setItem(STORAGE_KEY, json);
+    cachedRaw = json;
+    cachedMap = next;
   } catch (e) {
     // A full or unavailable localStorage must not break reading.
     console.warn('[Progress] Could not save local position', e);
@@ -81,15 +100,17 @@ export function readLocalProgress(bookId: string): LocalProgress | null {
 export function writeLocalProgress(bookId: string, progress: LocalProgress): void {
   const map = readMap();
   const previous = map[bookId];
-  map[bookId] = {
-    ...progress,
-    furthestWordIndex: Math.max(
-      progress.furthestWordIndex,
-      progress.wordIndex,
-      previous?.furthestWordIndex || 0,
-    ),
-  };
-  writeMap(map);
+  writeMap({
+    ...map,
+    [bookId]: {
+      ...progress,
+      furthestWordIndex: Math.max(
+        progress.furthestWordIndex,
+        progress.wordIndex,
+        previous?.furthestWordIndex || 0,
+      ),
+    },
+  });
 }
 
 /** Clears the pending flag, but only if the position is still the one that synced. */
@@ -97,15 +118,18 @@ export function markLocalProgressSynced(bookId: string, wordIndex: number): void
   const map = readMap();
   const entry = map[bookId];
   if (!entry || entry.wordIndex !== wordIndex) return;
-  map[bookId] = { ...entry, pendingSync: false };
-  writeMap(map);
+  writeMap({
+    ...map,
+    [bookId]: { ...entry, pendingSync: false },
+  });
 }
 
 export function forgetLocalProgress(bookId: string): void {
   const map = readMap();
   if (!(bookId in map)) return;
-  delete map[bookId];
-  writeMap(map);
+  const next = { ...map };
+  delete next[bookId];
+  writeMap(next);
 }
 
 /**

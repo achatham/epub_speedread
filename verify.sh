@@ -12,23 +12,26 @@ echo -e "${GREEN}Starting verification...${NC}"
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "1-3. Running Lint, Build (tsc + vite), and Unit Tests (Vitest) in parallel..."
+echo "1-4. Running Lint, Build (tsc + vite), Functions Build, and Unit Tests (Vitest) in parallel..."
 npm run lint -- --max-warnings 0 >"$TMP_DIR/lint.log" 2>&1 &
 PID_LINT=$!
 npm run build >"$TMP_DIR/build.log" 2>&1 &
 PID_BUILD=$!
+npm --prefix functions run build >"$TMP_DIR/functions-build.log" 2>&1 &
+PID_FUNCTIONS_BUILD=$!
 npm run test >"$TMP_DIR/test.log" 2>&1 &
 PID_TEST=$!
 
 FAILED=0
 wait "$PID_LINT" || { echo -e "${RED}Lint failed:${NC}"; cat "$TMP_DIR/lint.log"; FAILED=1; }
 wait "$PID_BUILD" || { echo -e "${RED}Build failed:${NC}"; cat "$TMP_DIR/build.log"; FAILED=1; }
+wait "$PID_FUNCTIONS_BUILD" || { echo -e "${RED}Functions build failed:${NC}"; cat "$TMP_DIR/functions-build.log"; FAILED=1; }
 wait "$PID_TEST" || { echo -e "${RED}Unit tests failed:${NC}"; cat "$TMP_DIR/test.log"; FAILED=1; }
 
 if [ "$FAILED" -ne 0 ]; then
   exit 1
 fi
-echo -e "${GREEN}✓ Lint, Build, and Unit Tests passed.${NC}"
+echo -e "${GREEN}✓ Lint, Build, Functions Build, and Unit Tests passed.${NC}"
 
 echo "4. Running E2E Tests (Playwright in Docker against prebuilt dist/)..."
 # E2E tests run in a container (see Dockerfile / docker-compose.yml) so the

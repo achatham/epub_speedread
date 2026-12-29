@@ -2,6 +2,35 @@ import type { WordData } from './text-processing';
 
 export type NavigationType = 'book' | 'chapter' | 'prev-paragraph' | 'prev-sentence' | 'next-paragraph' | 'next-sentence';
 
+export interface ChapterBounds {
+  index: number;
+  start: number;
+  end: number;
+  label: string;
+}
+
+/**
+ * Returns the chapter index, half-open [start, end) word range, and label for
+ * the section holding `index`. Indices before the first section stay in [0, firstStart).
+ */
+export function findChapterBounds(
+  sections: readonly { label?: string; startIndex: number }[],
+  wordCount: number,
+  index: number
+): ChapterBounds {
+  let chapterIdx = -1;
+  for (let i = 0; i < sections.length; i++) {
+    if (sections[i].startIndex <= index) chapterIdx = i;
+    else break;
+  }
+  return {
+    index: chapterIdx,
+    start: chapterIdx >= 0 ? sections[chapterIdx].startIndex : 0,
+    end: chapterIdx + 1 < sections.length ? sections[chapterIdx + 1].startIndex : wordCount,
+    label: chapterIdx >= 0 ? (sections[chapterIdx].label || '') : '',
+  };
+}
+
 export function calculateNavigationTarget(
   currentIndex: number,
   words: WordData[],
@@ -16,10 +45,7 @@ export function calculateNavigationTarget(
       targetIndex = 0;
       break;
     case 'chapter': {
-      const currentSection = sections.reduce((prev, curr) => {
-        return (curr.startIndex <= currentIndex && curr.startIndex > prev.startIndex) ? curr : prev;
-      }, sections[0] || { startIndex: 0 });
-      targetIndex = currentSection.startIndex;
+      targetIndex = findChapterBounds(sections, words.length, currentIndex).start;
       break;
     }
     // Stepping back from the very start of a sentence or paragraph goes to the

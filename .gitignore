@@ -39,3 +39,11 @@ devil.epub
 example/glorious.epub
 
 .env
+
+# Compiled Cloud Functions output
+functions/lib/
+
+# Scratch / captured output logs
+*output*.txt
+*_output*.txt
+
