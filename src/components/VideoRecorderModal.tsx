@@ -477,7 +477,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({ user, st
           </p>
 
           {error && (
-            <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-xs">
+            <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-xs break-words [overflow-wrap:anywhere]">
               {error}
             </div>
           )}
