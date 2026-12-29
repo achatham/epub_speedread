@@ -239,13 +239,6 @@ export function TraceThumbRail({
     chaseRafRef.current = requestAnimationFrame(step);
   };
 
-  const setBeadPullFraction = (fraction: number) => {
-    const bead = beadRef.current;
-    if (bead && continuous) {
-      bead.style.top = `${Math.round(fraction * 100)}%`;
-    }
-  };
-
   const resetDrag = () => {
     cancelChase();
     pendingTurnRef.current = null;
@@ -253,7 +246,6 @@ export function TraceThumbRail({
     setIsDragging(false);
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    setBeadPullFraction(0);
     // Intentionally keep liveWpm and paceStateRef intact so quick finger
     // repositions continue the readout seamlessly instead of resetting.
   };
@@ -295,7 +287,6 @@ export function TraceThumbRail({
     setIsDragging(true);
     setOverscrollNext(0);
     setOverscrollPrev(0);
-    setBeadPullFraction(0);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -322,10 +313,6 @@ export function TraceThumbRail({
     }
 
     const scrubDeltaY = e.clientY - drag.startY;
-    if (continuous) {
-      const trackHeight = Math.max(80, e.currentTarget.clientHeight - 36);
-      setBeadPullFraction(Math.max(0, Math.min(1, scrubDeltaY / trackHeight)));
-    }
 
     if (useChunkMode) {
       const pxPerStep = unit === 'line' ? PX_PER_LINE : unit === 'phrase' ? PX_PER_PHRASE : PX_PER_WORD;
@@ -504,7 +491,7 @@ export function TraceThumbRail({
         <ChevronUp size={17} />
       </button>
 
-      {/* Main tap-to-advance + smooth drag scrubber */}
+      {/* Main tap-to-advance + smooth drag scrubber (centered ball target in continuous mode) */}
       <div
         data-testid="trace-thumb-rail"
         onPointerDown={handlePointerDown}
@@ -512,49 +499,61 @@ export function TraceThumbRail({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         style={{ touchAction: 'none' }}
-        className={`relative flex-1 w-10 sm:w-12 [@media(max-height:500px)]:w-10 rounded-full border backdrop-blur-sm flex flex-col items-center justify-between py-2.5 sm:py-3 [@media(max-height:500px)]:py-1.5 cursor-pointer transition-colors ${
+        className={`relative flex-1 w-10 sm:w-12 [@media(max-height:500px)]:w-10 rounded-full border backdrop-blur-sm flex flex-col items-center ${
+          continuous ? 'justify-center' : 'justify-between'
+        } py-2.5 sm:py-3 [@media(max-height:500px)]:py-1.5 cursor-pointer transition-colors ${
           isDragging ? activeBorder : railChrome
         }`}
-        role="slider"
+        role={continuous ? 'button' : 'slider'}
         aria-label={unit === 'line'
           ? 'Thumb reading rail — tap for next line, drag to scrub lines'
           : unit === 'phrase'
             ? 'Thumb reading rail — tap for next phrase, drag to scrub phrases'
             : 'Thumb reading rail — tap for next word, drag to scrub words'}
-        aria-valuemin={pageStart}
-        aria-valuemax={Math.max(pageStart, pageEnd - 1)}
-        aria-valuenow={currentIndex}
+        aria-valuemin={continuous ? undefined : pageStart}
+        aria-valuemax={continuous ? undefined : Math.max(pageStart, pageEnd - 1)}
+        aria-valuenow={continuous ? undefined : currentIndex}
       >
-        {/* Track groove + page position bead */}
-        <div className="relative flex-1 w-1 my-1 rounded-full bg-current/15 overflow-visible">
-          {!continuous && overscrollPrev > 0 && (
-            <div
-              className={`absolute top-0 left-0 right-0 rounded-full ${accentBg}`}
-              style={{ height: `${Math.round(overscrollPrev * 30)}%` }}
-            />
-          )}
-          {!continuous && overscrollNext > 0 && (
-            <div
-              className={`absolute bottom-0 left-0 right-0 rounded-full ${accentBg}`}
-              style={{ height: `${Math.round(overscrollNext * 30)}%` }}
-            />
-          )}
+        {continuous ? (
           <div
             ref={beadRef}
             data-testid="trace-rail-bead"
-            className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-              continuous && isDragging ? 'transition-none' : 'transition-all duration-150 ease-out'
-            } ${accentBg} ${
-              isDragging ? 'w-3.5 h-3.5 scale-110' : 'w-2.5 h-2.5 opacity-80'
+            className={`rounded-full transition-all duration-150 ease-out ${accentBg} ${
+              isDragging ? 'w-5 h-5 scale-110 opacity-100' : 'w-3.5 h-3.5 opacity-85'
             }`}
-            style={{ top: continuous ? '0%' : `${Math.round(pageFraction * 100)}%` }}
           />
-        </div>
+        ) : (
+          <>
+            {/* Track groove + page position bead */}
+            <div className="relative flex-1 w-1 my-1 rounded-full bg-current/15 overflow-visible">
+              {overscrollPrev > 0 && (
+                <div
+                  className={`absolute top-0 left-0 right-0 rounded-full ${accentBg}`}
+                  style={{ height: `${Math.round(overscrollPrev * 30)}%` }}
+                />
+              )}
+              {overscrollNext > 0 && (
+                <div
+                  className={`absolute bottom-0 left-0 right-0 rounded-full ${accentBg}`}
+                  style={{ height: `${Math.round(overscrollNext * 30)}%` }}
+                />
+              )}
+              <div
+                ref={beadRef}
+                data-testid="trace-rail-bead"
+                className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-150 ease-out ${accentBg} ${
+                  isDragging ? 'w-3.5 h-3.5 scale-110' : 'w-2.5 h-2.5 opacity-80'
+                }`}
+                style={{ top: `${Math.round(pageFraction * 100)}%` }}
+              />
+            </div>
 
-        <ChevronDown
-          size={18}
-          className={`transition-opacity ${!continuous && overscrollNext > 0 ? 'opacity-100 scale-110' : 'opacity-65'}`}
-        />
+            <ChevronDown
+              size={18}
+              className={`transition-opacity ${overscrollNext > 0 ? 'opacity-100 scale-110' : 'opacity-65'}`}
+            />
+          </>
+        )}
       </div>
 
       {/* Quiet live feedback badge — persists across quick finger repositions */}
