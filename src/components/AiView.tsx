@@ -104,6 +104,9 @@ export function AiView({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const audioRef = useRef<AudioController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const latestExchangeRef = useRef<HTMLDivElement | null>(null);
+  const [scrollIndicator, setScrollIndicator] = useState({ visible: false, topPct: 0, heightPct: 100 });
 
   // Gallery lightbox tracks the record id, not the index: new images are
   // prepended while a batch runs, so indices shift under us.
@@ -204,12 +207,63 @@ export function AiView({
       }
   }, [latestAnswer]);
 
-  // Keep the newest exchange in view as the conversation grows.
+  // Scroll to "Thinking..." while loading; once an answer arrives, align the top
+  // of the newest exchange so long answers aren't skipped straight to the end.
   useEffect(() => {
-      if (scrollRef.current) {
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      const container = scrollRef.current;
+      if (!container) return;
+      if (aiTab === 'ask' && !isAiLoading && latestExchangeRef.current) {
+          const exchangeTop =
+              latestExchangeRef.current.getBoundingClientRect().top -
+              container.getBoundingClientRect().top +
+              container.scrollTop;
+          container.scrollTop = Math.max(0, exchangeTop - 16);
+      } else {
+          container.scrollTop = container.scrollHeight;
       }
   }, [aiExchanges.length, isAiLoading, aiTab]);
+
+  // Keep an always-visible scroll indicator in sync across platforms that hide
+  // native overlay scrollbars (iOS Safari, Android Chrome, macOS).
+  useEffect(() => {
+      if (!isOpen) return;
+      const container = scrollRef.current;
+      if (!container) return;
+
+      const updateIndicator = () => {
+          const { scrollTop, scrollHeight, clientHeight } = container;
+          const maxScroll = scrollHeight - clientHeight;
+          if (maxScroll <= 1 || clientHeight <= 0) {
+              setScrollIndicator(prev => prev.visible ? { visible: false, topPct: 0, heightPct: 100 } : prev);
+              return;
+          }
+          const rawHeightPct = (clientHeight / scrollHeight) * 100;
+          const heightPct = Math.max(10, Math.min(100, rawHeightPct));
+          const progress = Math.max(0, Math.min(1, scrollTop / maxScroll));
+          const topPct = progress * (100 - heightPct);
+          setScrollIndicator({ visible: true, topPct, heightPct });
+      };
+
+      updateIndicator();
+      container.addEventListener('scroll', updateIndicator, { passive: true });
+      window.addEventListener('resize', updateIndicator);
+
+      const resizeObserver = typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(updateIndicator)
+          : null;
+      if (resizeObserver) {
+          resizeObserver.observe(container);
+          if (contentRef.current) {
+              resizeObserver.observe(contentRef.current);
+          }
+      }
+
+      return () => {
+          container.removeEventListener('scroll', updateIndicator);
+          window.removeEventListener('resize', updateIndicator);
+          resizeObserver?.disconnect();
+      };
+  }, [isOpen, aiTab, aiExchanges.length, isAiLoading, illustrations.length, illustrationSuggestions.length, isViewerOpen, answerFontSize]);
 
   // Keyboard navigation for the gallery lightbox. No dependency array: the
   // handler is re-bound each render so it always sees current state.
@@ -323,13 +377,21 @@ export function AiView({
         </div>
       </header>
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
-        <div className={`${aiTab === 'illustrate' ? 'max-w-5xl' : 'max-w-2xl'} mx-auto w-full min-h-full flex flex-col px-4 py-4`}>
-          {aiTab === 'ask' ? (
-              (aiExchanges.length > 0 || isAiLoading) ? (
-                <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {aiExchanges.map((exchange, i) => (
-                    <div key={i} className="py-3 first:pt-0 space-y-2">
+      <div className="relative flex-1 min-h-0">
+        <div
+          ref={scrollRef}
+          className="h-full overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          <div ref={contentRef} className={`${aiTab === 'illustrate' ? 'max-w-5xl' : 'max-w-2xl'} mx-auto w-full min-h-full flex flex-col px-4 py-4`}>
+            {aiTab === 'ask' ? (
+                (aiExchanges.length > 0 || isAiLoading) ? (
+                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                    {aiExchanges.map((exchange, i) => (
+                      <div
+                        key={i}
+                        ref={i === aiExchanges.length - 1 ? latestExchangeRef : undefined}
+                        className="py-3 first:pt-0 space-y-2"
+                      >
                       <p className="text-sm font-medium text-zinc-400 dark:text-zinc-500">{exchange.question}</p>
                       <div
                         // No whitespace-pre-wrap: markdown already spaces the blocks, and the
@@ -637,6 +699,23 @@ export function AiView({
             </div>
           )}
         </div>
+      </div>
+        {scrollIndicator.visible && (
+          <div
+            aria-hidden="true"
+            data-testid="ai-scroll-indicator"
+            className="pointer-events-none absolute right-1 top-2 bottom-2 w-1.5 rounded-full bg-zinc-200/70 dark:bg-zinc-800/80"
+          >
+            <div
+              data-testid="ai-scroll-thumb"
+              className="w-full rounded-full bg-zinc-700/60 dark:bg-zinc-300/60"
+              style={{
+                height: `${scrollIndicator.heightPct}%`,
+                transform: `translateY(${scrollIndicator.heightPct > 0 ? (scrollIndicator.topPct / scrollIndicator.heightPct) * 100 : 0}%)`,
+              }}
+            />
+          </div>
+        )}
       </div>
 
       <div className="shrink-0 border-t border-zinc-100 dark:border-zinc-800 px-4 py-3">

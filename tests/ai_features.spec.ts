@@ -115,4 +115,39 @@ test.describe('AI Features, Themes, and Conversation State', () => {
     await expect(page.getByText('Mock answer 2')).not.toBeVisible();
     await expect(page.getByText('What just happened?')).toBeVisible();
   });
+
+  test('Long AI answer starts at the top and shows a scroll indicator', async ({ page }) => {
+    await page.locator('button[title="Open Menu"]').click();
+    await page.locator('button', { hasText: 'Ask AI' }).click();
+
+    const longAnswer = Array.from({ length: 40 }, (_, i) => `- **Character ${i + 1}**: A notable person in the story.`).join('\n');
+    await page.route('**://generativelanguage.googleapis.com/**', async route => {
+      await route.fulfill({
+        json: {
+          candidates: [{
+            content: { parts: [{ text: longAnswer }], role: 'model' },
+            finishReason: 'STOP',
+            index: 0,
+          }],
+        },
+      });
+    });
+
+    const askInput = page.locator('input[placeholder*="How does the protagonist"]');
+    await askInput.fill('Give me the dramatis personae so far');
+    await askInput.press('Enter');
+
+    await expect(page.getByText('Character 1', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('ai-scroll-indicator')).toBeVisible();
+
+    const scrollContainer = page.locator('.fixed.inset-0 .overflow-y-auto').first();
+    const initialScrollTop = await scrollContainer.evaluate(el => el.scrollTop);
+    expect(initialScrollTop).toBe(0);
+
+    const thumb = page.getByTestId('ai-scroll-thumb');
+    const initialTransform = await thumb.evaluate(el => getComputedStyle(el).transform);
+
+    await scrollContainer.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).transform)).not.toBe(initialTransform);
+  });
 });
