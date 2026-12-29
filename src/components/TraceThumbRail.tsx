@@ -316,12 +316,13 @@ export function TraceThumbRail({
 
     if (useChunkMode) {
       const pxPerStep = unit === 'line' ? PX_PER_LINE : unit === 'phrase' ? PX_PER_PHRASE : PX_PER_WORD;
+      const turnOverscrollPx = continuous ? pxPerStep : OVERSCROLL_TURN_PX;
       const result = computeLineRailTarget(
         drag.startUnitIdx,
         scrubDeltaY,
         pxPerStep,
         stepUnits,
-        OVERSCROLL_TURN_PX,
+        turnOverscrollPx,
         drag.desiredUnitIdx
       );
 
@@ -346,8 +347,10 @@ export function TraceThumbRail({
         }
       }
 
-      setOverscrollNext(canGoNext ? result.overscrollNext : 0);
-      setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
+      if (!continuous) {
+        setOverscrollNext(canGoNext ? result.overscrollNext : 0);
+        setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
+      }
 
       if (result.shouldTurnNext && canGoNext) {
         triggerContinuousPageTurn('next', e.clientY);
@@ -363,7 +366,7 @@ export function TraceThumbRail({
       PX_PER_WORD,
       pageStart,
       pageEnd,
-      OVERSCROLL_TURN_PX,
+      continuous ? PX_PER_WORD : OVERSCROLL_TURN_PX,
       drag.desiredIndex
     );
 
@@ -383,8 +386,10 @@ export function TraceThumbRail({
       }
     }
 
-    setOverscrollNext(canGoNext ? result.overscrollNext : 0);
-    setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
+    if (!continuous) {
+      setOverscrollNext(canGoNext ? result.overscrollNext : 0);
+      setOverscrollPrev(canGoPrev ? result.overscrollPrev : 0);
+    }
 
     if (result.shouldTurnNext && canGoNext) {
       triggerContinuousPageTurn('next', e.clientY);
