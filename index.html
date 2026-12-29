@@ -23,8 +23,8 @@
           var settings = JSON.parse(localStorage.getItem('user_settings'));
           // zustand's persist middleware wraps the data in { state, version }
           var theme = settings ? (settings.state ? settings.state.theme : settings.theme) : null;
-          if (!theme && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            theme = 'dark';
+          if (!theme || theme === 'system') {
+            theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
           }
 
           var isEink = /Onyx|BOOX |NoteArai|EInkBro/i.test(navigator.userAgent);

@@ -1,10 +1,11 @@
 import type { ReadingSession, BookRecord } from '../../utils/storage';
 import { getBookProgressTrendData } from '../../utils/stats';
+import type { Theme } from '../../stores/useSettingsStore';
 
 interface BookProgressChartProps {
     bookToView: BookRecord | null;
     bookSessions: ReadingSession[];
-    theme: 'light' | 'dark' | 'bedtime';
+    theme: Theme;
 }
 
 export function BookProgressChart({ bookToView, bookSessions, theme }: BookProgressChartProps) {

@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import type { RefObject } from 'react';
-import { BookOpen, Moon, Settings, Sun, Sunset, Trash2, Upload, DownloadCloud, BarChart2, Info, Github, Search, Archive, Inbox, X, Clock, Bug } from 'lucide-react';
+import { BookOpen, Monitor, Moon, Settings, Sun, Sunset, Trash2, Upload, DownloadCloud, BarChart2, Info, Github, Search, Archive, Inbox, X, Clock, Bug } from 'lucide-react';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
@@ -85,7 +85,7 @@ export function LibraryView({
               className="p-2 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
               title={`Theme: ${theme}`}
             >
-              {theme === 'light' ? <Sun size={22} /> : theme === 'dark' ? <Moon size={22} /> : <Sunset size={22} className="text-amber-600" />}
+              {theme === 'light' ? <Sun size={22} /> : theme === 'dark' ? <Moon size={22} /> : theme === 'bedtime' ? <Sunset size={22} className="text-amber-600" /> : <Monitor size={22} />}
             </button>
           </div>
         </header>

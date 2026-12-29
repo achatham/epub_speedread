@@ -1,10 +1,10 @@
-
+import type { Theme } from '../../stores/useSettingsStore';
 
 interface BooksReadChartProps {
     now: number;
     timeRange: string;
     finishedBooks: { results: { id: string; date: number; title: string }[], booksToUpdate: any[] };
-    theme: 'light' | 'dark' | 'bedtime';
+    theme: Theme;
 }
 
 export function BooksReadChart({ now, timeRange, finishedBooks, theme }: BooksReadChartProps) {

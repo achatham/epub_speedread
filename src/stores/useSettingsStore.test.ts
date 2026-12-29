@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeFontFamily, type FontFamily } from './useSettingsStore';
+import { normalizeFontFamily, useSettingsStore, type FontFamily } from './useSettingsStore';
 
 describe('normalizeFontFamily', () => {
   it('migrates legacy serif to merriweather', () => {
@@ -18,5 +18,20 @@ describe('normalizeFontFamily', () => {
     expect(normalizeFontFamily('atkinson')).toBe('system');
     expect(normalizeFontFamily('')).toBe('system');
     expect(normalizeFontFamily(undefined)).toBe('system');
+  });
+});
+
+describe('toggleTheme', () => {
+  it('cycles through light, dark, bedtime, system, and back to light', () => {
+    const store = useSettingsStore.getState();
+    store.setTheme('light');
+    store.toggleTheme();
+    expect(useSettingsStore.getState().theme).toBe('dark');
+    store.toggleTheme();
+    expect(useSettingsStore.getState().theme).toBe('bedtime');
+    store.toggleTheme();
+    expect(useSettingsStore.getState().theme).toBe('system');
+    store.toggleTheme();
+    expect(useSettingsStore.getState().theme).toBe('light');
   });
 });

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Menu, X, Minus, Plus, Settings, Settings2, BarChart2,
-  Sun, Moon, Sunset, Volume2, Sparkles, SkipBack,
+  Sun, Moon, Sunset, Monitor, Volume2, Sparkles, SkipBack,
   ChevronLeft, Loader2, Square, LogOut
 } from 'lucide-react';
 import type { NavigationType } from '../utils/navigation';
@@ -313,7 +313,7 @@ function ReaderMenuPanel({
                   hoverClass={itemHover}
                 />
                 <MenuButton
-                  icon={theme === 'light' ? <Sun size={20} /> : theme === 'dark' ? <Moon size={20} /> : <Sunset size={20} className="text-amber-600" />}
+                  icon={theme === 'light' ? <Sun size={20} /> : theme === 'dark' ? <Moon size={20} /> : theme === 'bedtime' ? <Sunset size={20} className="text-amber-600" /> : <Monitor size={20} />}
                   label="Theme"
                   onClick={toggleTheme}
                   hoverClass={itemHover}

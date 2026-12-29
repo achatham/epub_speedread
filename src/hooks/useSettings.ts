@@ -23,15 +23,27 @@ export function useSettingsSync(
 
     // Apply theme class to document
     useEffect(() => {
-        const dark = theme === 'dark' || theme === 'bedtime';
-        document.documentElement.classList.toggle('dark', dark);
-        // Keep the PWA status bar (Android colors it from theme-color) in
-        // sync with the active theme; e-ink devices use pure black/white.
-        const eink = document.documentElement.classList.contains('eink');
-        const color = !dark ? '#ffffff'
-            : (theme === 'bedtime' || eink) ? '#000000'
-            : '#18181b';
-        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+        const mediaQuery =
+            theme === 'system' && typeof window !== 'undefined' && window.matchMedia
+                ? window.matchMedia('(prefers-color-scheme: dark)')
+                : null;
+
+        const applyTheme = () => {
+            const dark = theme === 'dark' || theme === 'bedtime' || (theme === 'system' && !!mediaQuery?.matches);
+            document.documentElement.classList.toggle('dark', dark);
+            // Keep the PWA status bar (Android colors it from theme-color) in
+            // sync with the active theme; e-ink devices use pure black/white.
+            const eink = document.documentElement.classList.contains('eink');
+            const color = !dark ? '#ffffff'
+                : (theme === 'bedtime' || eink) ? '#000000'
+                : '#18181b';
+            document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+        };
+
+        applyTheme();
+        if (!mediaQuery) return;
+        mediaQuery.addEventListener('change', applyTheme);
+        return () => mediaQuery.removeEventListener('change', applyTheme);
     }, [theme]);
 
     // Reset skip guard whenever storageProvider changes or hydration isn't complete

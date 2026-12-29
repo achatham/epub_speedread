@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { X, Clock, BookOpen, BarChart2, TrendingUp, Volume2, Library, Zap, Sun, Hand } from 'lucide-react';
 import type { ReadingSession, BookRecord } from '../utils/storage';
 import { buildAggregatedSessions, calculateFinishedBooks, getRangeThreshold, RANGE_LABELS, wordsToPages, getSessionWordsRead } from '../utils/stats';
-import { useSettingsStore } from '../stores/useSettingsStore';
+import { useSettingsStore, type Theme } from '../stores/useSettingsStore';
 import { BookProgressChart } from './stats/BookProgressChart';
 import { BooksReadChart } from './stats/BooksReadChart';
 import { ReadingHistoryChart } from './stats/ReadingHistoryChart';
@@ -13,7 +13,7 @@ interface StatsViewProps {
   sessions: ReadingSession[];
   books: BookRecord[];
   activeBookId: string | null;
-  theme: 'light' | 'dark' | 'bedtime';
+  theme: Theme;
   onUpdateBookFinishedDate?: (updates: { id: string, date: number }[]) => void;
 }
 

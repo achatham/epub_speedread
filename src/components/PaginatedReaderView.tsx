@@ -972,7 +972,7 @@ export function PaginatedReaderView({
   }
   const currentFontSize = isPlaying ? targetFontSize : 48;
 
-  const rsvpFocusColor = theme === 'bedtime' ? 'text-amber-600' : (theme === 'dark' ? 'text-red-500' : 'text-red-600');
+  const rsvpFocusColor = theme === 'bedtime' ? 'text-amber-600' : 'text-red-600 dark:text-red-500';
   const rsvpContextClass = theme === 'bedtime' ? 'text-stone-600' : 'opacity-90';
   const guidelinesClass = theme === 'bedtime' ? 'bg-amber-900/30' : 'bg-red-600 dark:bg-red-500 opacity-30';
 

@@ -25,6 +25,7 @@ const PICKED_CLASS: Record<Theme, string> = {
   light: 'rounded bg-red-500/15',
   dark: 'rounded bg-red-400/20',
   bedtime: 'rounded bg-amber-700/25',
+  system: 'rounded bg-red-500/15 dark:bg-red-400/20',
 };
 
 export function renderPeekWords(

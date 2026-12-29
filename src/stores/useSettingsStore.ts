@@ -5,8 +5,10 @@ import type { RsvpSettings, ReadingMode, PacerUnit, ProgressUnit } from '../util
 import { getGeminiApiKey, setGeminiApiKey as saveGeminiApiKey } from '../utils/gemini';
 import { normalizeRsvpSettings } from '../utils/rsvp-settings';
 
-export type Theme = 'light' | 'dark' | 'bedtime';
+export type Theme = 'light' | 'dark' | 'bedtime' | 'system';
 export type FontFamily = 'system' | 'inter' | 'roboto' | 'merriweather' | 'mono';
+
+const THEME_CYCLE: readonly Theme[] = ['light', 'dark', 'bedtime', 'system'];
 
 export const FONT_FAMILY_CSS: Record<FontFamily, string> = {
   system: 'ui-sans-serif, system-ui, sans-serif',
@@ -104,7 +106,7 @@ export const useSettingsStore = create<SettingsState>()(
       setTheme: (theme) => set({ theme }),
       toggleTheme: () => {
         const current = get().theme;
-        const nextTheme: Theme = current === 'light' ? 'dark' : current === 'dark' ? 'bedtime' : 'light';
+        const nextTheme = THEME_CYCLE[(THEME_CYCLE.indexOf(current) + 1) % THEME_CYCLE.length];
         set({ theme: nextTheme });
       },
       setFontFamily: (family) => set({ fontFamily: family }),

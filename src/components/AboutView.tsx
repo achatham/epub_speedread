@@ -1,4 +1,5 @@
 import { ArrowLeft, BookOpen, Brain, Mic, Type, Library, Github } from 'lucide-react';
+import type { Theme } from '../stores/useSettingsStore';
 
 interface AboutContentProps {
   onSignIn?: () => void;
@@ -151,7 +152,7 @@ export function AboutContent({ onSignIn }: AboutContentProps) {
 
 interface AboutViewProps {
   onBack: () => void;
-  theme: 'light' | 'dark' | 'bedtime';
+  theme: Theme;
 }
 
 export function AboutView({ onBack, theme }: AboutViewProps) {

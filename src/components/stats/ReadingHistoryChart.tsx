@@ -1,10 +1,11 @@
 import type { ReadingSession, ProgressUnit } from '../../utils/storage';
 import { getHistoryRangeData } from '../../utils/stats';
+import type { Theme } from '../../stores/useSettingsStore';
 
 interface ReadingHistoryChartProps {
     timeRange: string;
     historySessions: ReadingSession[];
-    theme: 'light' | 'dark' | 'bedtime';
+    theme: Theme;
     /** Minutes spent or pages covered — the bars and axis follow it. */
     unit: ProgressUnit;
     /** Window total in the same unit, for the footer. */
