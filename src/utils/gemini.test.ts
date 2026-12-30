@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { askAboutBook, generateIllustration } from './gemini';
+import { askAboutBook, generateIllustration, suggestMainCharacters } from './gemini';
 
 const generateContentMock = vi.fn();
 const getGenerativeModelMock = vi.fn().mockReturnValue({
@@ -100,5 +100,34 @@ describe('gemini utils', () => {
     }));
 
     await expect(generateIllustration('test prompt')).rejects.toThrow('HTTP error! status: 503');
+  });
+
+  it('suggestMainCharacters scopes to excerpt so far, excludes ephemeral and existing characters', async () => {
+    localStorage.setItem('gemini_api_key', 'test-key');
+    generateContentMock.mockResolvedValue({
+      response: {
+        text: () => JSON.stringify([
+          'Elena Vance\n\nA tired cartographer wearing a salt-stained wool coat.',
+        ]),
+        usageMetadata: {
+          promptTokenCount: 20,
+          candidatesTokenCount: 15,
+        },
+      },
+    });
+
+    const result = await suggestMainCharacters('Elena walked through the fog past a waiter.', ['Marcus Hale']);
+
+    expect(result).toEqual([
+      'Elena Vance\n\nA tired cartographer wearing a salt-stained wool coat.',
+    ]);
+    expect(getGenerativeModelMock).toHaveBeenCalledWith({
+      model: "gemini-helium",
+      generationConfig: { responseMimeType: "application/json" },
+    });
+    const promptArg = generateContentMock.mock.calls[0][0] as string;
+    expect(promptArg).toContain('ONLY');
+    expect(promptArg).toContain('EXCLUDE ephemeral');
+    expect(promptArg).toContain('Marcus Hale');
   });
 });

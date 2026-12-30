@@ -11,7 +11,7 @@ import { ConsoleLogger } from './components/ConsoleLogger';
 import { AppModals } from './components/AppModals';
 import { ReaderEffects } from './components/ReaderEffects';
 import { LogIn, BookOpen } from 'lucide-react';
-import { askAboutBook, generateIllustrationPrompt, generateIllustration, suggestIllustrations } from './utils/gemini';
+import { askAboutBook, generateIllustrationPrompt, generateIllustration, suggestIllustrations, suggestMainCharacters } from './utils/gemini';
 import { findChapterBounds } from './utils/navigation';
 import { useAuth } from './hooks/useAuth';
 import { useSettingsSync } from './hooks/useSettings';
@@ -106,6 +106,7 @@ function App() {
 
   const [showAbout, setShowAbout] = useState(false);
   const [isRecomputingEnd, setIsRecomputingEnd] = useState(false);
+  const [isFindingCharacters, setIsFindingCharacters] = useState(false);
 
   useEffect(() => {
     if (isRecordingsOpen) setHasOpenedRecordings(true);
@@ -260,6 +261,19 @@ function App() {
     }
   }, [storageProvider]);
 
+  const startIllustrationBatch = useCallback(async (descriptions: string[], context: string) => {
+    if (descriptions.length === 0) return;
+    const batch = descriptions.map((description, i) => ({ id: `${Date.now()}-${i}`, description }));
+    useUIStore.getState().setPendingIllustrations(prev => [...prev, ...batch]);
+
+    const queue = [...batch];
+    await Promise.all(Array.from({ length: Math.min(ILLUSTRATION_CONCURRENCY, queue.length) }, async () => {
+      for (let p = queue.shift(); p; p = queue.shift()) {
+        await runPendingIllustration(p, context);
+      }
+    }));
+  }, [runPendingIllustration]);
+
   const handleGenerateMultipleIllustrations = useCallback(async () => {
     const ui = useUIStore.getState();
     const reader = useReaderStore.getState();
@@ -271,16 +285,32 @@ function App() {
     ui.setSelectedSuggestions([]);
 
     const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
-    const batch = toGenerate.map((description, i) => ({ id: `${Date.now()}-${i}`, description }));
-    ui.setPendingIllustrations(prev => [...prev, ...batch]);
+    await startIllustrationBatch(toGenerate, context);
+  }, [startIllustrationBatch]);
 
-    const queue = [...batch];
-    await Promise.all(Array.from({ length: Math.min(ILLUSTRATION_CONCURRENCY, queue.length) }, async () => {
-      for (let p = queue.shift(); p; p = queue.shift()) {
-        await runPendingIllustration(p, context);
-      }
-    }));
-  }, [runPendingIllustration]);
+  const handleGenerateMainCharacters = useCallback(async () => {
+    const ui = useUIStore.getState();
+    const reader = useReaderStore.getState();
+    if (isFindingCharacters || ui.isSuggesting || ui.isIllustrationLoading) return;
+    setIsFindingCharacters(true);
+    try {
+      const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
+      const existingNames = [
+        ...ui.illustrations.map(i => i.prompt.split('\n')[0]),
+        ...ui.pendingIllustrations.map(p => p.description.split('\n')[0]),
+      ];
+      const characters = await suggestMainCharacters(context, existingNames);
+      if (characters.length === 0) return;
+      await startIllustrationBatch(characters, context);
+    } catch (err) {
+      console.error("Failed to generate main characters:", err);
+      useUIStore.getState().setIllustrationPrompt(
+        `Error finding main characters: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setIsFindingCharacters(false);
+    }
+  }, [isFindingCharacters, startIllustrationBatch]);
 
   const handleRetryPendingIllustration = useCallback(async (id: string) => {
     const ui = useUIStore.getState();
@@ -811,6 +841,8 @@ function App() {
         handleGenerateIllustration={handleGenerateIllustration}
         isSuggesting={isSuggesting}
         handleSuggestIllustrations={handleSuggestIllustrations}
+        handleGenerateMainCharacters={handleGenerateMainCharacters}
+        isFindingCharacters={isFindingCharacters}
         handleGenerateMultipleIllustrations={handleGenerateMultipleIllustrations}
         handleRetryPendingIllustration={handleRetryPendingIllustration}
         handleUpdateBookFinishedDate={handleUpdateBookFinishedDate}

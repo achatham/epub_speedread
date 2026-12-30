@@ -23,6 +23,8 @@ interface AppModalsProps {
     handleGenerateIllustration: (description?: string) => void;
     isSuggesting: boolean;
     handleSuggestIllustrations: () => void;
+    handleGenerateMainCharacters: () => void;
+    isFindingCharacters: boolean;
     handleGenerateMultipleIllustrations: () => void;
     handleRetryPendingIllustration: (id: string) => void;
     handleUpdateBookFinishedDate: (updates: { id: string, date: number }[]) => Promise<void>;
@@ -120,6 +122,8 @@ function AiViewContainer({
     handleGenerateIllustration,
     isSuggesting,
     handleSuggestIllustrations,
+    handleGenerateMainCharacters,
+    isFindingCharacters,
     handleGenerateMultipleIllustrations,
     handleRetryPendingIllustration,
 }: Pick<
@@ -130,6 +134,8 @@ function AiViewContainer({
     | 'handleGenerateIllustration'
     | 'isSuggesting'
     | 'handleSuggestIllustrations'
+    | 'handleGenerateMainCharacters'
+    | 'isFindingCharacters'
     | 'handleGenerateMultipleIllustrations'
     | 'handleRetryPendingIllustration'
 >) {
@@ -167,6 +173,8 @@ function AiViewContainer({
             setSelectedSuggestions={ui.setSelectedSuggestions}
             isSuggesting={isSuggesting}
             handleSuggestIllustrations={handleSuggestIllustrations}
+            handleGenerateMainCharacters={handleGenerateMainCharacters}
+            isFindingCharacters={isFindingCharacters}
             handleGenerateMultipleIllustrations={handleGenerateMultipleIllustrations}
             pendingIllustrations={ui.pendingIllustrations}
             retryPendingIllustration={handleRetryPendingIllustration}
@@ -237,7 +245,8 @@ export function AppModals({
     user, handleSignIn, handleSignOut, storageProvider,
     handleAskAi, isAiLoading,
     isIllustrationLoading, handleGenerateIllustration,
-    isSuggesting, handleSuggestIllustrations, handleGenerateMultipleIllustrations, handleRetryPendingIllustration,
+    isSuggesting, handleSuggestIllustrations, handleGenerateMainCharacters, isFindingCharacters,
+    handleGenerateMultipleIllustrations, handleRetryPendingIllustration,
     handleUpdateBookFinishedDate, handleUpdateBookTitle, handleRecomputeRealEnd, isRecomputingEnd,
     onClearFutureSessions, onClearRecentSessions
 }: AppModalsProps) {
@@ -272,6 +281,8 @@ export function AppModals({
                     handleGenerateIllustration={handleGenerateIllustration}
                     isSuggesting={isSuggesting}
                     handleSuggestIllustrations={handleSuggestIllustrations}
+                    handleGenerateMainCharacters={handleGenerateMainCharacters}
+                    isFindingCharacters={isFindingCharacters}
                     handleGenerateMultipleIllustrations={handleGenerateMultipleIllustrations}
                     handleRetryPendingIllustration={handleRetryPendingIllustration}
                 />

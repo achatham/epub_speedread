@@ -1,4 +1,4 @@
-import { ArrowLeft, Sparkles, Volume2, Square, Image as ImageIcon, MessageSquare, Download, Loader2, ListChecks, CheckSquare, RotateCcw, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, Sparkles, Volume2, Square, Image as ImageIcon, MessageSquare, Download, Loader2, ListChecks, CheckSquare, RotateCcw, X, ChevronLeft, ChevronRight, Users } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { useState, useRef, useEffect } from 'react';
 import { synthesizeSpeech, type AudioController } from '../utils/tts';
@@ -35,6 +35,8 @@ interface AiViewProps {
   setSelectedSuggestions: React.Dispatch<React.SetStateAction<string[]>>;
   isSuggesting: boolean;
   handleSuggestIllustrations: () => void;
+  isFindingCharacters: boolean;
+  handleGenerateMainCharacters: () => void;
   handleGenerateMultipleIllustrations: () => void;
   pendingIllustrations: PendingIllustration[];
   retryPendingIllustration: (id: string) => void;
@@ -91,6 +93,8 @@ export function AiView({
   setSelectedSuggestions,
   isSuggesting,
   handleSuggestIllustrations,
+  isFindingCharacters,
+  handleGenerateMainCharacters,
   handleGenerateMultipleIllustrations,
   pendingIllustrations,
   retryPendingIllustration,
@@ -679,23 +683,44 @@ export function AiView({
                                         ))}
                                     </div>
 
-                                    <button
-                                        onClick={handleSuggestIllustrations}
-                                        disabled={isSuggesting || isIllustrationLoading}
-                                        className="flex items-center gap-2 text-sm bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-4 py-2 rounded-lg font-medium hover:opacity-90 transition-opacity disabled:opacity-50"
-                                    >
-                                        {isSuggesting ? (
-                                            <>
-                                                <Loader2 size={18} className="animate-spin" />
-                                                Suggesting...
-                                            </>
-                                        ) : (
-                                            <>
-                                                <ListChecks size={18} />
-                                                Suggest Illustrations
-                                            </>
-                                        )}
-                                    </button>
+                                    <div className="flex flex-wrap gap-2 justify-center">
+                                        <button
+                                            onClick={handleGenerateMainCharacters}
+                                            disabled={isFindingCharacters || isSuggesting || isIllustrationLoading}
+                                            className="flex items-center gap-2 text-sm bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-4 py-2 rounded-lg font-medium hover:opacity-90 transition-opacity disabled:opacity-50"
+                                            title="Quickly generate illustrations of the main recurring characters so far"
+                                        >
+                                            {isFindingCharacters ? (
+                                                <>
+                                                    <Loader2 size={18} className="animate-spin" />
+                                                    Finding characters...
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Users size={18} />
+                                                    Main Characters
+                                                </>
+                                            )}
+                                        </button>
+
+                                        <button
+                                            onClick={handleSuggestIllustrations}
+                                            disabled={isSuggesting || isFindingCharacters || isIllustrationLoading}
+                                            className="flex items-center gap-2 text-sm bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-700 px-4 py-2 rounded-lg font-medium hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors disabled:opacity-50"
+                                        >
+                                            {isSuggesting ? (
+                                                <>
+                                                    <Loader2 size={18} className="animate-spin" />
+                                                    Suggesting...
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <ListChecks size={18} />
+                                                    Suggest Illustrations
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
                                 </>
                             )}
                         </div>

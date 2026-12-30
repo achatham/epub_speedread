@@ -220,6 +220,56 @@ JSON response (array of strings):`;
   }
 }
 
+export async function suggestMainCharacters(context: string, existingPrompts: string[] = []): Promise<string[]> {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) throw new Error("API Key not found.");
+
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const model = genAI.getGenerativeModel({
+    model: TEXT_MODEL,
+    generationConfig: { responseMimeType: "application/json" }
+  });
+
+  const existingBlock = existingPrompts.length
+    ? `\nDo NOT include characters that are already covered by these existing illustrations:\n${existingPrompts.map(p => `- ${p}`).join('\n')}\n`
+    : '';
+
+  const prompt = `Based ONLY on the following excerpt of the book read so far, identify the main characters who are worth illustrating.
+
+Rules:
+- Use ONLY the provided excerpt. Do NOT include characters who appear later in the book even if you recognize the book, and do NOT include spoilers.
+- Include only central, recurring, or clearly important characters who play a meaningful role in the excerpt so far.
+- Strictly EXCLUDE ephemeral or minor characters: leave out unnamed extras, crowd members, passersby, one-scene figures (like a waiter, guard, or driver), and anyone only mentioned briefly in passing.
+- If there are no new qualifying main characters, return [].
+${existingBlock}
+Return the characters as a JSON array of strings.
+Each string in the array must follow this format:
+Character Name, followed by two newlines, then a brief visual description (1 sentence, based only on the excerpt so far).
+
+Excerpt so far:
+${context}
+
+JSON response (array of strings):`;
+
+  try {
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+
+    if (response.usageMetadata) {
+      const cost = calculateCost(TEXT_MODEL,
+        response.usageMetadata.promptTokenCount,
+        response.usageMetadata.candidatesTokenCount);
+      console.log(`Gemini Cost (Main Characters): $${cost.toFixed(6)}`);
+    }
+
+    const characters = JSON.parse(response.text());
+    return Array.isArray(characters) ? characters : [];
+  } catch (error: unknown) {
+    console.error("Error identifying main characters:", error);
+    throw error;
+  }
+}
+
 export async function generateIllustration(prompt: string): Promise<string> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) throw new Error("API Key not found.");
