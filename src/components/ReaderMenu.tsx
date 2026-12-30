@@ -206,10 +206,10 @@ function ReaderMenuPanel({
                   </div>
                 )}
 
-                {activeMode === 'trace' && (
+                {(activeMode === 'spotlight' || activeMode === 'trace') && (
                   <div
                     role="radiogroup"
-                    aria-label="Trace Layout"
+                    aria-label="Page Layout"
                     className={`grid grid-cols-2 gap-1 p-1 rounded-xl border ${
                       theme === 'bedtime'
                         ? 'bg-zinc-950 border-zinc-900'
@@ -248,11 +248,13 @@ function ReaderMenuPanel({
                   {activeMode === 'rsvp'
                     ? 'Single-word ORP flash. Hold to peek context; swipe left to rewind a sentence.'
                     : activeMode === 'spotlight'
-                      ? (pacerUnit === 'line'
-                        ? 'Highlights one full line at a time at your WPM so your eyes sweep naturally.'
-                        : pacerUnit === 'phrase'
-                          ? 'Highlights 2–3 word phrases across the page at your WPM for smooth chunk reading.'
-                          : 'Guided word highlight sweeps across the page so your eyes can backtrack freely.')
+                      ? (traceLayout === 'scroll'
+                        ? 'Center Scroll: text glides up past the center at your WPM so your eyes stay parked.'
+                        : pacerUnit === 'line'
+                          ? 'Highlights one full line at a time at your WPM so your eyes sweep naturally.'
+                          : pacerUnit === 'phrase'
+                            ? 'Highlights 2–3 word phrases across the page at your WPM for smooth chunk reading.'
+                            : 'Guided word highlight sweeps across the page so your eyes can backtrack freely.')
                       : traceLayout === 'scroll'
                         ? 'Center Scroll: text glides up past the center so your eyes stay parked while you drag.'
                         : (pacerUnit === 'line'

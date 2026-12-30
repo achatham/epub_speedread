@@ -68,9 +68,9 @@ export function PaginatedReaderView({
 
   const isSpotlightMode = readingMode === 'spotlight';
   const isTraceMode = readingMode === 'trace';
-  const isCenterScrollMode = isTraceMode && !isPlaying && traceLayout === 'scroll';
   const isRsvpPlaying = isPlaying && !isSpotlightMode;
   const isSpotlightPlaying = isPlaying && isSpotlightMode;
+  const isCenterScrollMode = (isSpotlightPlaying || (isTraceMode && !isPlaying)) && traceLayout === 'scroll';
   const isLineMode = pacerUnit === 'line' && (isSpotlightMode || isTraceMode);
   const isPhraseMode = pacerUnit === 'phrase' && (isSpotlightMode || isTraceMode);
 
@@ -1086,7 +1086,7 @@ export function PaginatedReaderView({
         data-testid="paginated-reading-area"
         data-is-measuring={isMeasuring}
         data-reading-mode={isSpotlightMode ? 'spotlight' : isTraceMode ? 'trace' : 'rsvp'}
-        data-trace-layout={isTraceMode ? traceLayout : undefined}
+        data-trace-layout={(isTraceMode || isSpotlightMode) ? traceLayout : undefined}
         onPointerDown={handlePaginatedPointerDown}
         onPointerMove={handlePaginatedPointerMove}
         onPointerUp={handlePaginatedPointerUp}
@@ -1431,6 +1431,7 @@ export function PaginatedReaderView({
           onPointerDown={toggleTargetPause}
           className={`fixed ${position} z-50 w-16 h-16 rounded-full border
             flex items-center justify-center transition-transform active:scale-95
+            ${isSpotlightPlaying ? 'backdrop-blur-sm' : ''}
             ${isTargetPaused ? pausedTargetClass : pauseTargetClass}`}
           style={{ touchAction: 'none' }}
           aria-label={isTargetPaused ? 'Resume' : 'Pause'}
@@ -1456,6 +1457,7 @@ export function PaginatedReaderView({
           }}
           className={`fixed ${position} z-50 w-12 h-12 rounded-full border
             flex items-center justify-center transition-transform active:scale-95
+            ${isSpotlightPlaying ? 'backdrop-blur-sm' : ''}
             ${pausedTargetClass}`}
           style={{ touchAction: 'none' }}
           aria-label="Rewind sentence"

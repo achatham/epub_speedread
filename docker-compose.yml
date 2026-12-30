@@ -7,27 +7,18 @@
 #   docker compose run --rm e2e tests/onboarding.spec.ts
 services:
   e2e:
-    build: .
+    # Pin to match @playwright/test in package.json (1.58.1) so preinstalled
+    # browsers under /ms-playwright match the runner. Mount the workspace directly
+    # to skip building a custom image and running a duplicate npm ci.
+    image: mcr.microsoft.com/playwright:v1.58.1-noble
+    user: "${E2E_UID:-1000}:${E2E_GID:-1000}"
+    working_dir: /app
+    environment:
+      - CI=true
+      - HOME=/tmp
+    entrypoint: ["npx", "playwright", "test"]
     # Chromium needs a large /dev/shm; host IPC avoids crashes in headless runs.
     ipc: host
     init: true
     volumes:
-      # Mount app source & prebuilt dist so code edits never require rebuilding
-      # the Docker image (only package-lock.json / Dockerfile changes do).
-      - ./src:/app/src:ro
-      - ./public:/app/public:ro
-      - ./index.html:/app/index.html:ro
-      - ./vite.config.ts:/app/vite.config.ts:ro
-      - ./playwright.config.ts:/app/playwright.config.ts:ro
-      - ./tsconfig.json:/app/tsconfig.json:ro
-      - ./tsconfig.app.json:/app/tsconfig.app.json:ro
-      - ./dist:/app/dist:ro
-      # Mount the test sources so spec edits don't require a rebuild and so
-      # `--update-snapshots` writes regenerated baselines back to the host.
-      # (Screenshot baselines are environment-specific; this container is the
-      # canonical environment for them — regenerate with:
-      #   docker compose run --rm e2e --update-snapshots)
-      - ./tests:/app/tests
-      # Surface reports/artifacts back on the host (uid 1000 == ubuntu user).
-      - ./test-results:/app/test-results
-      - ./playwright-report:/app/playwright-report
+      - .:/app

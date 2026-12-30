@@ -394,4 +394,54 @@ test('Center Scroll mode does not vibrate when crossing internal page boundaries
   expect(pageVibrations).toContain(12);
 });
 
+test('Spotlight mode supports Center Scroll layout and side pause button', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBook(page);
+  await page.evaluate(() => (window as any).__setWpm?.(600));
+
+  // Switch to Spotlight + Center Scroll in ReaderMenu.
+  await page.locator('button[title="Open Menu"]').click();
+  await page.locator('[data-testid="reading-mode-spotlight"]').click();
+  const scrollToggle = page.locator('[data-testid="trace-layout-scroll"]');
+  await expect(scrollToggle).toBeVisible();
+  await scrollToggle.click();
+  await expect(scrollToggle).toHaveAttribute('aria-checked', 'true');
+  await page.locator('.fixed.inset-0.bg-black\\/20').click({ position: { x: 10, y: 10 } });
+
+  const readingArea = page.locator('[data-testid="paginated-reading-area"]');
+  await expect(readingArea).toHaveAttribute('data-reading-mode', 'spotlight');
+  await expect(readingArea).toHaveAttribute('data-trace-layout', 'scroll');
+
+  // Start Spotlight playback.
+  await readingArea.click();
+  const lineBand = page.locator('[data-testid="active-line-band"]');
+  await expect(lineBand).toBeVisible();
+
+  // Trailing chapter context renders in Center Scroll during playback.
+  await expect(page.locator('[data-testid="center-scroll-after"]')).toBeVisible();
+
+  // Active line band stays vertically centered in the reading area.
+  await expect.poll(async () => {
+    const areaBox = await readingArea.boundingBox();
+    const bandBox = await lineBand.boundingBox();
+    if (!areaBox || !bandBox) return Infinity;
+    return Math.abs((bandBox.y + bandBox.height / 2) - (areaBox.y + areaBox.height / 2));
+  }).toBeLessThanOrEqual(8);
+
+  // Side pause button is visible on the right edge and toggles pause in place.
+  const pauseBtn = page.locator('[data-testid="rsvp-pause"]');
+  const sidePauseBtn = page.locator('[data-testid="rsvp-pause-side"]');
+  await expect(pauseBtn).toBeVisible();
+  await expect(sidePauseBtn).toBeVisible();
+  const sideBox = (await sidePauseBtn.boundingBox())!;
+  expect(sideBox.x + sideBox.width).toBeGreaterThan(768 - 40);
+
+  await sidePauseBtn.click();
+  await expect.poll(async () => {
+    const paused = await sidePauseBtn.getAttribute('data-paused');
+    const pending = await sidePauseBtn.getAttribute('data-pause-pending');
+    return paused === 'true' || pending === 'true';
+  }).toBe(true);
+});
+
 
