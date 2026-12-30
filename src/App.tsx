@@ -213,7 +213,8 @@ function App() {
       await performIllustrationGeneration(description);
     } catch (err) {
       console.error("Illustration generation failed:", err);
-      useUIStore.getState().setIllustrationPrompt("Error generating illustration.");
+      const message = err instanceof Error ? err.message : String(err);
+      useUIStore.getState().setIllustrationPrompt(`Error generating illustration: ${message}`);
     } finally {
       useUIStore.getState().setIsIllustrationLoading(false);
     }
@@ -254,7 +255,8 @@ function App() {
       useUIStore.getState().setPendingIllustrations(prev => prev.filter(p => p.id !== pending.id));
     } catch (err) {
       console.error(`Illustration generation failed for "${pending.description}":`, err);
-      useUIStore.getState().setPendingIllustrations(prev => prev.map(p => p.id === pending.id ? { ...p, error: true } : p));
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      useUIStore.getState().setPendingIllustrations(prev => prev.map(p => p.id === pending.id ? { ...p, error: true, errorMessage } : p));
     }
   }, [storageProvider]);
 
@@ -285,7 +287,7 @@ function App() {
     const reader = useReaderStore.getState();
     const pending = ui.pendingIllustrations.find(p => p.id === id);
     if (!pending || !pending.error) return;
-    ui.setPendingIllustrations(prev => prev.map(p => p.id === id ? { ...p, error: false } : p));
+    ui.setPendingIllustrations(prev => prev.map(p => p.id === id ? { ...p, error: false, errorMessage: undefined } : p));
     const context = reader.words.slice(0, reader.currentIndex + 1).map(w => w.text).join(' ');
     await runPendingIllustration(pending, context);
   }, [runPendingIllustration]);

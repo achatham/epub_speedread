@@ -245,18 +245,27 @@ export async function generateIllustration(prompt: string): Promise<string> {
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error?.message || `HTTP error! status: ${response.status}`);
+      const errorData = await response.json().catch(() => null);
+      throw new Error(errorData?.error?.message || `HTTP error! status: ${response.status}`);
     }
 
     const data = await response.json();
-    const part = data.candidates?.[0]?.content?.parts?.[0];
+    const parts: { thought?: boolean; text?: string; inlineData?: { data?: string; mimeType?: string } }[] =
+      data.candidates?.[0]?.content?.parts ?? [];
+    const imagePart = parts.find(p => !p.thought && p.inlineData?.data);
 
-    if (part?.inlineData?.data) {
-      return part.inlineData.data; // This is the base64 string
-    } else {
-      throw new Error("No image data returned from Gemini.");
+    if (imagePart?.inlineData?.data) {
+      return imagePart.inlineData.data; // This is the base64 string
     }
+
+    const blockReason = data.promptFeedback?.blockReason;
+    const finishReason = data.candidates?.[0]?.finishReason;
+    const detail = blockReason
+      ? ` (blocked: ${blockReason})`
+      : finishReason
+        ? ` (finishReason: ${finishReason})`
+        : '';
+    throw new Error(`No image data returned from Gemini.${detail}`);
   } catch (error: unknown) {
     console.error("Error generating illustration:", error);
     throw error;

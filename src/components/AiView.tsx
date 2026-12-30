@@ -543,13 +543,18 @@ export function AiView({
                                         >
                                             <X size={14} />
                                         </button>
-                                        <div className="aspect-square flex items-center justify-center bg-red-50 dark:bg-red-950/30 p-3">
+                                        <div className="aspect-square flex flex-col items-center justify-center gap-1.5 bg-red-50 dark:bg-red-950/30 p-3">
                                             <button
                                                 onClick={() => retryPendingIllustration(p.id)}
                                                 className="text-xs text-red-600 dark:text-red-400 underline"
                                             >
                                                 Failed — retry
                                             </button>
+                                            {p.errorMessage && (
+                                                <p className="text-[10px] leading-snug text-red-500/80 dark:text-red-400/80 line-clamp-3 text-center break-words" title={p.errorMessage}>
+                                                    {p.errorMessage}
+                                                </p>
+                                            )}
                                         </div>
                                         <p className="text-[11px] px-2 py-1.5 text-left line-clamp-1 text-red-600 dark:text-red-400">{promptName(p.description)}</p>
                                     </div>

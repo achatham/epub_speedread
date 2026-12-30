@@ -776,7 +776,7 @@ export class FirestoreStorage {
 
     const illustration: IllustrationRecord = {
         id,
-        prompt,
+        prompt: prompt.length > 2000 ? prompt.slice(0, 2000) : prompt,
         url,
         createdAt: now,
         wordIndex

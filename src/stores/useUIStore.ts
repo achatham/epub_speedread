@@ -10,6 +10,7 @@ export interface PendingIllustration {
   id: string;
   description: string;
   error?: boolean;
+  errorMessage?: string;
 }
 
 interface UIState {
