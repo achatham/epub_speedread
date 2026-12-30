@@ -142,7 +142,9 @@ export function PaginatedReaderView({
     || words[currentIndex + 1]?.isSentenceStart === true;
 
   const togglePauseTarget = useCallback(() => {
-    if (isTargetPaused || isPausePending) {
+    if (isSpotlightMode) {
+      setTargetPaused(!isTargetPaused);
+    } else if (isTargetPaused || isPausePending) {
       // A second press while pending cancels the pause instead of queueing it.
       setTargetPaused(false);
     } else if (atSentenceEnd) {
@@ -150,11 +152,11 @@ export function PaginatedReaderView({
     } else {
       setIsPausePending(true);
     }
-  }, [isTargetPaused, isPausePending, atSentenceEnd, setTargetPaused]);
+  }, [isSpotlightMode, isTargetPaused, isPausePending, atSentenceEnd, setTargetPaused]);
 
   useEffect(() => {
-    if (isPausePending && atSentenceEnd) setTargetPaused(true);
-  }, [isPausePending, atSentenceEnd, setTargetPaused]);
+    if (!isSpotlightMode && isPausePending && atSentenceEnd) setTargetPaused(true);
+  }, [isSpotlightMode, isPausePending, atSentenceEnd, setTargetPaused]);
 
   // Track reading area dimensions
   useEffect(() => {

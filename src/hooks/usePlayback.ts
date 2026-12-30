@@ -115,6 +115,14 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
     const lastRotationTimeRef = useRef(0);
     const wakeLockRef = useRef<WakeLockSentinel | null>(null);
     const timerRef = useRef<number | null>(null);
+    const unitTimerRef = useRef<{
+        index: number;
+        isChapterBreak: boolean;
+        wpm: number;
+        readingMode: string;
+        pacerUnit: string;
+        startedAt: number;
+    } | null>(null);
 
     const setRotationTrigger = useCallback((val: number) => { rotationTriggerRef.current = val; }, []);
     const setLastRotationTime = useCallback((val: number) => { lastRotationTimeRef.current = val; }, []);
@@ -163,115 +171,144 @@ export function usePlayback(audioPlayerRef: React.MutableRefObject<AudioBookPlay
 
     // Main RSVP / Spotlight Timer loop
     useEffect(() => {
-        if (isPlaying && !isHoldPaused && playbackStartTime && words.length > 0 && currentIndex >= 0) {
-            const timeSinceRotation = Date.now() - lastRotationTimeRef.current;
-            if (timeSinceRotation < rsvpSettings.orientationDelay) {
-                return;
-            }
-
-            let interval: number;
-            let callback: () => void;
-            let effectiveWpmForTick = wpm * rsvpSettings.vanityWpmRatio;
-
-            if (isChapterBreak) {
-                interval = rsvpSettings.chapterBreakDelay;
-                callback = () => setIsChapterBreak(false);
-            } else {
-                let effectiveWpm = wpm * rsvpSettings.vanityWpmRatio;
-
-                if (playbackStartTime && rsvpSettings.wpmRampDuration > 0) {
-                    const elapsed = Date.now() - playbackStartTime;
-                    if (elapsed < rsvpSettings.wpmRampDuration) {
-                        const progress = elapsed / rsvpSettings.wpmRampDuration;
-                        effectiveWpm = (wpm * rsvpSettings.vanityWpmRatio) * (0.5 + 0.5 * progress);
-                    }
-                }
-                effectiveWpmForTick = effectiveWpm;
-
-                const wordIntervalAt = (idx: number) => {
-                    const item = words[idx];
-                    if (item?.isImage) {
-                        const captionWords = item.imageCaption
-                            ? item.imageCaption.split(/\s+/).filter(Boolean).length
-                            : 0;
-                        const captionTime = captionWords > 0 ? (captionWords * 60000) / Math.max(60, effectiveWpm) : 0;
-                        return Math.max(2000, rsvpSettings.chapterBreakDelay) + captionTime;
-                    }
-                    const isParagraphEnd = idx < words.length - 1
-                        && words[idx + 1]?.isParagraphStart === true;
-                    return calculateRsvpInterval(item?.text || '', effectiveWpm, rsvpSettings, isParagraphEnd);
-                };
-
-                const stepUnits = readingMode === 'spotlight' && pageLines.length > 0
-                    ? (pacerUnit === 'line'
-                        ? pageLines
-                        : pacerUnit === 'phrase'
-                            ? buildPhraseChunks(words, pageLines)
-                            : [])
-                    : [];
-                const activeUnitIdx = stepUnits.length > 0 ? findVisualLineIndex(stepUnits, currentIndex) : -1;
-                const activeUnit = activeUnitIdx >= 0 ? stepUnits[activeUnitIdx] : null;
-                const canStepByUnit = activeUnit !== null
-                    && currentIndex >= activeUnit.start
-                    && currentIndex <= activeUnit.end;
-
-                if (canStepByUnit && activeUnit) {
-                    // Hold the active line or 2–3 word phrase for the summed reading time
-                    // of its remaining words so the reader's eyes sweep naturally across it.
-                    let unitTotal = 0;
-                    for (let i = currentIndex; i <= activeUnit.end; i++) {
-                        unitTotal += wordIntervalAt(i);
-                    }
-                    interval = unitTotal;
-                    const nextIdx = activeUnit.end + 1;
-                    if (nextIdx >= words.length) {
-                        callback = () => setIsPlaying(false);
-                    } else if (sections.some(s => s.startIndex === nextIdx)) {
-                        callback = () => {
-                            setCurrentIndex(nextIdx);
-                            setIsChapterBreak(true);
-                        };
-                    } else {
-                        callback = () => setCurrentIndex(nextIdx);
-                    }
-                } else {
-                    interval = wordIntervalAt(currentIndex);
-                    if (sections.some(s => s.startIndex === currentIndex + 1)) {
-                        callback = () => {
-                            setCurrentIndex((prev: number) => prev + 1);
-                            setIsChapterBreak(true);
-                        };
-                    } else {
-                        callback = nextWord;
-                    }
-                }
-            }
-
-            if (isTelemetryRecording()) {
-                const scheduledAt = performance.now();
-                const tickWordText = words[currentIndex]?.text || '';
-                const scheduledMs = interval;
-                const tickIndex = currentIndex;
-                const tickChapterBreak = isChapterBreak;
-                const originalCallback = callback;
-                callback = () => {
-                    recordPlaybackTick({
-                        wordIndex: tickIndex,
-                        wordText: tickWordText,
-                        readingMode,
-                        pacerUnit,
-                        scheduledMs,
-                        actualMs: performance.now() - scheduledAt,
-                        isChapterBreak: tickChapterBreak,
-                        wpm,
-                        effectiveWpm: effectiveWpmForTick,
-                    });
-                    originalCallback();
-                };
-            }
-
-            timerRef.current = window.setTimeout(callback, interval);
+        if (!isPlaying || isHoldPaused || !playbackStartTime || words.length === 0 || currentIndex < 0) {
+            unitTimerRef.current = null;
+            return;
         }
+
+        const timeSinceRotation = Date.now() - lastRotationTimeRef.current;
+        if (timeSinceRotation < rsvpSettings.orientationDelay) {
+            return;
+        }
+
+        const now = Date.now();
+        const prevUnitTimer = unitTimerRef.current;
+        const isSameUnit = prevUnitTimer !== null
+            && prevUnitTimer.index === currentIndex
+            && prevUnitTimer.isChapterBreak === isChapterBreak
+            && prevUnitTimer.wpm === wpm
+            && prevUnitTimer.readingMode === readingMode
+            && prevUnitTimer.pacerUnit === pacerUnit;
+        const unitStartedAt = isSameUnit ? prevUnitTimer.startedAt : now;
+        if (!isSameUnit) {
+            unitTimerRef.current = {
+                index: currentIndex,
+                isChapterBreak,
+                wpm,
+                readingMode,
+                pacerUnit,
+                startedAt: unitStartedAt,
+            };
+        }
+
+        const isSpotlight = readingMode === 'spotlight';
+        let interval: number;
+        let callback: () => void;
+        let effectiveWpmForTick = isSpotlight ? wpm : wpm * rsvpSettings.vanityWpmRatio;
+
+        if (isChapterBreak) {
+            interval = rsvpSettings.chapterBreakDelay;
+            callback = () => setIsChapterBreak(false);
+        } else {
+            let effectiveWpm = isSpotlight ? wpm : wpm * rsvpSettings.vanityWpmRatio;
+
+            if (!isSpotlight && playbackStartTime && rsvpSettings.wpmRampDuration > 0) {
+                const elapsed = Date.now() - playbackStartTime;
+                if (elapsed < rsvpSettings.wpmRampDuration) {
+                    const progress = elapsed / rsvpSettings.wpmRampDuration;
+                    effectiveWpm = (wpm * rsvpSettings.vanityWpmRatio) * (0.5 + 0.5 * progress);
+                }
+            }
+            effectiveWpmForTick = effectiveWpm;
+
+            const wordIntervalAt = (idx: number) => {
+                const item = words[idx];
+                if (item?.isImage) {
+                    const captionWords = item.imageCaption
+                        ? item.imageCaption.split(/\s+/).filter(Boolean).length
+                        : 0;
+                    const captionTime = captionWords > 0 ? (captionWords * 60000) / Math.max(60, effectiveWpm) : 0;
+                    return Math.max(2000, rsvpSettings.chapterBreakDelay) + captionTime;
+                }
+                if (isSpotlight) {
+                    return 60000 / Math.max(1, effectiveWpm);
+                }
+                const isParagraphEnd = idx < words.length - 1
+                    && words[idx + 1]?.isParagraphStart === true;
+                return calculateRsvpInterval(item?.text || '', effectiveWpm, rsvpSettings, isParagraphEnd);
+            };
+
+            const stepUnits = isSpotlight && pageLines.length > 0
+                ? (pacerUnit === 'line'
+                    ? pageLines
+                    : pacerUnit === 'phrase'
+                        ? buildPhraseChunks(words, pageLines)
+                        : [])
+                : [];
+            const activeUnitIdx = stepUnits.length > 0 ? findVisualLineIndex(stepUnits, currentIndex) : -1;
+            const activeUnit = activeUnitIdx >= 0 ? stepUnits[activeUnitIdx] : null;
+            const canStepByUnit = activeUnit !== null
+                && currentIndex >= activeUnit.start
+                && currentIndex <= activeUnit.end;
+
+            if (canStepByUnit && activeUnit) {
+                // Hold the active line or 2–3 word phrase for the summed reading time
+                // of its remaining words so pacing matches the selected WPM.
+                let unitTotal = 0;
+                for (let i = currentIndex; i <= activeUnit.end; i++) {
+                    unitTotal += wordIntervalAt(i);
+                }
+                interval = unitTotal;
+                const nextIdx = activeUnit.end + 1;
+                if (nextIdx >= words.length) {
+                    callback = () => setIsPlaying(false);
+                } else if (sections.some(s => s.startIndex === nextIdx)) {
+                    callback = () => {
+                        setCurrentIndex(nextIdx);
+                        setIsChapterBreak(true);
+                    };
+                } else {
+                    callback = () => setCurrentIndex(nextIdx);
+                }
+            } else {
+                interval = wordIntervalAt(currentIndex);
+                if (sections.some(s => s.startIndex === currentIndex + 1)) {
+                    callback = () => {
+                        setCurrentIndex((prev: number) => prev + 1);
+                        setIsChapterBreak(true);
+                    };
+                } else {
+                    callback = nextWord;
+                }
+            }
+        }
+
+        if (isTelemetryRecording()) {
+            const scheduledAt = performance.now();
+            const tickWordText = words[currentIndex]?.text || '';
+            const scheduledMs = interval;
+            const tickIndex = currentIndex;
+            const tickChapterBreak = isChapterBreak;
+            const originalCallback = callback;
+            callback = () => {
+                recordPlaybackTick({
+                    wordIndex: tickIndex,
+                    wordText: tickWordText,
+                    readingMode,
+                    pacerUnit,
+                    scheduledMs,
+                    actualMs: performance.now() - scheduledAt,
+                    isChapterBreak: tickChapterBreak,
+                    wpm,
+                    effectiveWpm: effectiveWpmForTick,
+                });
+                originalCallback();
+            };
+        }
+
+        const elapsedOnUnit = isSameUnit ? Math.max(0, now - unitStartedAt) : 0;
+        const delay = Math.max(0, interval - elapsedOnUnit);
+        timerRef.current = window.setTimeout(callback, delay);
         return () => {
             if (timerRef.current) clearTimeout(timerRef.current);
         };

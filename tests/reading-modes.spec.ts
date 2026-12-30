@@ -437,11 +437,12 @@ test('Spotlight mode supports Center Scroll layout and side pause button', async
   expect(sideBox.x + sideBox.width).toBeGreaterThan(768 - 40);
 
   await sidePauseBtn.click();
-  await expect.poll(async () => {
-    const paused = await sidePauseBtn.getAttribute('data-paused');
-    const pending = await sidePauseBtn.getAttribute('data-pause-pending');
-    return paused === 'true' || pending === 'true';
-  }).toBe(true);
+  await expect(sidePauseBtn).toHaveAttribute('data-paused', 'true');
+  await expect(pauseBtn).toHaveAttribute('data-paused', 'true');
+  await expect(sidePauseBtn).toHaveAttribute('data-pause-pending', 'false');
+
+  await sidePauseBtn.click();
+  await expect(sidePauseBtn).toHaveAttribute('data-paused', 'false');
 });
 
 

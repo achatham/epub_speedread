@@ -76,7 +76,13 @@ export const useReaderStore = create<ReaderState>((set) => ({
   setIsChapterBreak: (isBreak) => set({ isChapterBreak: isBreak }),
   setIsReadingAloud: (reading) => set({ isReadingAloud: reading }),
   setIsSynthesizing: (synth) => set({ isSynthesizing: synth }),
-  setPageLines: (lines) => set({ pageLines: lines }),
+  setPageLines: (lines) => set((state) => {
+    const prev = state.pageLines;
+    if (prev.length === lines.length && prev.every((p, i) => p.start === lines[i].start && p.end === lines[i].end)) {
+      return state;
+    }
+    return { pageLines: lines };
+  }),
 
   resetReader: () => set((state) => {
     for (const w of state.words) {

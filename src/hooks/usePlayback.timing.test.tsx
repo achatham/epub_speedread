@@ -96,3 +96,76 @@ describe('chapter interlude timing', () => {
     expect(breakEnd.t - breakStart.t).toBe(2500);
   });
 });
+
+describe('spotlight WPM timing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    (document.documentElement as any).requestFullscreen = vi.fn(() => Promise.resolve());
+    Object.defineProperty(document, 'fullscreenElement', { value: {}, configurable: true });
+    useReaderStore.setState({
+      words: mkWords(['One,', 'two.', 'Three', 'extraordinarily', 'long', 'word,', 'seven.', 'eight', 'nine', 'ten']),
+      sections: [{ label: 'One', startIndex: 0 }],
+      currentIndex: 0,
+      isPlaying: false,
+      isHoldPaused: false,
+      isChapterBreak: false,
+      isReadingAloud: false,
+      pageLines: [{ start: 0, end: 3 }, { start: 4, end: 9 }],
+    } as any);
+    useSettingsStore.setState({
+      wpm: 300,
+      readingMode: 'spotlight',
+      pacerUnit: 'line',
+      rsvpSettings: { ...DEFAULT_RSVP_SETTINGS, vanityWpmRatio: 1.25, wpmRampDuration: 5000 },
+      autoLandscape: false,
+    } as any);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('paces spotlight lines at the exact configured WPM without ramp or vanity ratio', async () => {
+    const stamps: { index: number; t: number }[] = [];
+    const unsub = useReaderStore.subscribe((s) => {
+      stamps.push({ index: s.currentIndex, t: Date.now() });
+    });
+    const start = Date.now();
+    const { result } = renderHook(() => useHarness());
+    act(() => { result.current.handleSetIsPlaying(true); });
+
+    // Line 0 has 4 words (indices 0..3) at 300 WPM = 4 * 200ms = 800ms.
+    await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+    expect(useReaderStore.getState().currentIndex).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(useReaderStore.getState().currentIndex).toBe(4);
+    expect(stamps.find(s => s.index === 4)!.t - start).toBe(800);
+
+    // Line 1 has 6 words (indices 4..9) at 300 WPM = 6 * 200ms = 1200ms.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1150); });
+    expect(useReaderStore.getState().isPlaying).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(useReaderStore.getState().isPlaying).toBe(false);
+    unsub();
+  });
+
+  it('preserves elapsed time when pageLines updates for the same index', async () => {
+    useReaderStore.setState({ pageLines: [] } as any);
+    const { result } = renderHook(() => useHarness());
+    act(() => { result.current.handleSetIsPlaying(true); });
+
+    // 100ms elapses while waiting for layout measurement of pageLines.
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(useReaderStore.getState().currentIndex).toBe(0);
+
+    // Now layout finishes measuring line 0..3 (4 words = 800ms total; 700ms remaining).
+    act(() => {
+      useReaderStore.getState().setPageLines([{ start: 0, end: 3 }, { start: 4, end: 9 }]);
+    });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    expect(useReaderStore.getState().currentIndex).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(useReaderStore.getState().currentIndex).toBe(4);
+  });
+});
