@@ -9,7 +9,9 @@ rules_version = '2';
 //   readingMode (optional string <= 32), pacerUnit (optional string <= 32),
 //   progressUnit (optional string <= 32), lastBookId (optional string <= 128 or null),
 //   lastUpdated (optional number), lastAggregationTime (optional number),
-//   apiSyncToken (optional string <= 256)
+//   apiSyncToken (optional string <= 256),
+//   legacy: deepgramApiKey (optional string <= 512), paginatedFontSize (optional number),
+//   paginatedMargin (optional number), readerMode (optional string <= 32)
 // - Subcollection `users/{userId}/quota/{quotaDoc}`: server-managed storage quota
 //   fields: usedBytes (number), fileCount (number), limitBytes (number), updatedAt (number)
 // - Subcollection `users/{userId}/books/{bookId}`: BookRecord
@@ -125,7 +127,11 @@ service cloud.firestore {
         'lastBookId',
         'lastUpdated',
         'lastAggregationTime',
-        'apiSyncToken'
+        'apiSyncToken',
+        'deepgramApiKey',
+        'paginatedFontSize',
+        'paginatedMargin',
+        'readerMode'
       ])
         && isOptionalString(data, 'geminiApiKey', 512)
         && isOptionalBool(data, 'syncApiKey')
@@ -141,7 +147,11 @@ service cloud.firestore {
         && isOptionalNullableString(data, 'lastBookId', 128)
         && isOptionalNumber(data, 'lastUpdated')
         && isOptionalNumber(data, 'lastAggregationTime')
-        && isOptionalString(data, 'apiSyncToken', 256);
+        && isOptionalString(data, 'apiSyncToken', 256)
+        && isOptionalString(data, 'deepgramApiKey', 512)
+        && isOptionalNumber(data, 'paginatedFontSize')
+        && isOptionalNumber(data, 'paginatedMargin')
+        && isOptionalString(data, 'readerMode', 32);
     }
 
     function isValidBookMeta(meta) {

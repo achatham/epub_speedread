@@ -580,28 +580,74 @@ export class FirestoreStorage {
       // 2. Get File (Cache -> Cloud)
       let file = await this.fileCache.getFile(id);
       if (!file && (book.storage.storagePath || book.storage.cloudUrl)) {
-          console.log(`[Storage] Downloading ${book.meta.title} from cloud...`);
+          const tDownload = performance.now();
           const extension = book.meta.extension || 'epub';
           const mimeType = extension === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+          const storagePath = book.storage.storagePath || `users/${this.userId}/books/${id}.${extension}`;
+          console.log(`[Storage] Downloading ${book.meta.title} from cloud... (path=${storagePath}, hasCloudUrl=${Boolean(book.storage.cloudUrl)})`);
           let blob: Blob | undefined;
+          let lastErr: Error | undefined;
           if (firebaseStorage) {
-            const storagePath = book.storage.storagePath || `users/${this.userId}/books/${id}.${extension}`;
+            const storageRef = ref(firebaseStorage, storagePath);
             try {
-              blob = await getBlob(ref(firebaseStorage, storagePath));
+              blob = await new Promise<Blob>((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error(`getBlob timed out after 15s for ${storagePath}`)), 15_000);
+                getBlob(storageRef).then(
+                  b => { clearTimeout(timer); resolve(b); },
+                  (e: unknown) => {
+                    clearTimeout(timer);
+                    reject(e instanceof Error ? e : new Error(String(e)));
+                  }
+                );
+              });
+              console.log(`[Storage] getBlob succeeded for ${book.meta.title} (${blob.size} bytes) in ${Math.round(performance.now() - tDownload)}ms`);
             } catch (err) {
-              if (!book.storage.cloudUrl) throw err;
+              lastErr = err instanceof Error ? err : new Error(String(err));
+              console.warn(`[Storage] getBlob failed for ${storagePath} after ${Math.round(performance.now() - tDownload)}ms:`, err);
             }
           }
           if (!blob && book.storage.cloudUrl) {
-            const response = await fetch(book.storage.cloudUrl);
-            if (!response.ok) {
-              throw new Error(`Failed to download book: HTTP ${response.status}`);
+            try {
+              console.log(`[Storage] Trying cloudUrl fallback for ${book.meta.title}...`);
+              const response = await fetch(book.storage.cloudUrl);
+              if (!response.ok) {
+                throw new Error(`Failed to download book: HTTP ${response.status}`);
+              }
+              blob = await response.blob();
+              console.log(`[Storage] cloudUrl download succeeded (${blob.size} bytes) in ${Math.round(performance.now() - tDownload)}ms`);
+            } catch (err) {
+              lastErr = err instanceof Error ? err : new Error(String(err));
+              console.warn(`[Storage] cloudUrl download failed for ${book.meta.title}:`, err);
             }
-            blob = await response.blob();
+          }
+          if (!blob && firebaseStorage) {
+            try {
+              console.log(`[Storage] Trying getDownloadURL fallback for ${storagePath}...`);
+              const url = await getDownloadURL(ref(firebaseStorage, storagePath));
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 20_000);
+              try {
+                const response = await fetch(url, { signal: controller.signal });
+                if (!response.ok) {
+                  throw new Error(`Failed to download book via URL: HTTP ${response.status}`);
+                }
+                blob = await response.blob();
+                console.log(`[Storage] getDownloadURL download succeeded (${blob.size} bytes) in ${Math.round(performance.now() - tDownload)}ms`);
+              } finally {
+                clearTimeout(timer);
+              }
+            } catch (err) {
+              lastErr = err instanceof Error ? err : new Error(String(err));
+              console.warn(`[Storage] getDownloadURL fallback failed for ${storagePath}:`, err);
+            }
+          }
+          if (!blob && lastErr) {
+            throw lastErr;
           }
           if (blob) {
             file = new File([blob], `${book.meta.title}.${extension}`, { type: mimeType });
             await this.fileCache.saveFile(id, file);
+            console.log(`[Storage] Cached ${book.meta.title} (${file.size} bytes) locally`);
           }
       }
       book.storage.localFile = file;
