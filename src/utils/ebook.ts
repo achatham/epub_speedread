@@ -254,9 +254,10 @@ export async function processPdf(
     realEndIndex: bookRecord.analysis.realEndIndex || null
   };
 
-  // Handle Total Words
+  // Handle Total Words without blocking book open on Firestore writes
   if (bookRecord.meta.totalWords === undefined) {
-    await storageProvider.updateBookTotalWords(bookRecord.id, allWords.length);
+    void storageProvider.updateBookTotalWords(bookRecord.id, allWords.length)
+      .catch(err => console.warn('[Pdf] Failed to update totalWords:', err));
   }
 
   return result;
@@ -576,9 +577,10 @@ export async function processEpub(
     realEndIndex: null
   };
 
-  // Handle Total Words
+  // Handle Total Words without blocking book open on Firestore writes
   if (bookRecord.meta.totalWords === undefined) {
-    await storageProvider.updateBookTotalWords(bookRecord.id, allWords.length);
+    void storageProvider.updateBookTotalWords(bookRecord.id, allWords.length)
+      .catch(err => console.warn('[Epub] Failed to update totalWords:', err));
   }
 
   // Handle Real End Index
@@ -588,7 +590,8 @@ export async function processEpub(
     const idx = findQuoteIndex(bookRecord.analysis.realEndQuote, allWords);
     if (idx !== null) {
       result.realEndIndex = idx;
-      await storageProvider.updateBookRealEndIndex(bookRecord.id, idx);
+      void storageProvider.updateBookRealEndIndex(bookRecord.id, idx)
+        .catch(err => console.warn('[Epub] Failed to update realEndIndex:', err));
     }
   }
 

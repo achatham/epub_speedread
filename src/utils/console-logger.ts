@@ -152,3 +152,20 @@ export function clearBufferedLogs(): void {
   }
   notifyListeners();
 }
+
+export function formatLogsForExport(logs: LogEntry[], origin?: string): string {
+  const header = [
+    origin ? `Origin: ${origin}` : null,
+    typeof navigator !== 'undefined' ? `User-Agent: ${navigator.userAgent}` : null,
+    `Exported: ${new Date().toISOString()}`,
+    `Entries: ${logs.length}`,
+  ].filter(Boolean).join('\n');
+
+  const body = logs
+    .slice()
+    .reverse()
+    .map(log => `[${log.timestamp}] [${log.type.toUpperCase()}] ${log.message}`)
+    .join('\n');
+
+  return body ? `${header}\n\n${body}` : header;
+}

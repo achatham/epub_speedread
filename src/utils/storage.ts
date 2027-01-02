@@ -1319,4 +1319,38 @@ export class FirestoreStorage {
       // Swallow synchronous errors (e.g. uninitialized mock state).
     }
   }
+
+  /**
+   * Uploads buffered console logs to `users/{uid}/debugTimings` (already allowed
+   * by firestore.rules) so users on mobile/tablet can share logs without screenshots.
+   */
+  async uploadDebugLogs(
+    logsText: string,
+    meta?: { logCount?: number; origin?: string }
+  ): Promise<string> {
+    if (!firestore) {
+      throw new Error('Cloud storage is not initialized');
+    }
+    const MAX_LOG_CHARS = 400_000;
+    const truncated = logsText.length > MAX_LOG_CHARS;
+    const safeText = truncated ? logsText.slice(-MAX_LOG_CHARS) : logsText;
+    const network = getNetworkInfo();
+    const docRef = doc(this.debugTimingsCollection);
+    const payload = {
+      event: 'debugLogs',
+      durationMs: 0,
+      timestamp: Date.now(),
+      buildId: typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev',
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'unknown',
+      ...(network ? { network } : {}),
+      meta: {
+        logCount: meta?.logCount ?? 0,
+        origin: (meta?.origin ?? (typeof window !== 'undefined' ? window.location.origin : 'unknown')).slice(0, 200),
+        truncated,
+        logs: safeText,
+      },
+    };
+    await setDoc(docRef, payload);
+    return docRef.id;
+  }
 }

@@ -758,6 +758,7 @@ function App() {
     } catch (e: any) {
       console.error("Book processing failed", e);
       setCurrentBookId(null);
+      setIsLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageProvider, geminiApiKey]);
@@ -774,6 +775,10 @@ function App() {
       else storageProvider.getBook(currentBookId).then((f: any) => {
         if (f) handleProcessBook(f).then(() => setIsLoading(false));
         else { setCurrentBookId(null); setIsLoading(false); }
+      }).catch((err: any) => {
+        console.error("Failed to fetch book", err);
+        setCurrentBookId(null);
+        setIsLoading(false);
       });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -879,7 +884,7 @@ function App() {
         </Suspense>
       )}
 
-      <ConsoleLogger />
+      <ConsoleLogger storageProvider={storageProvider} />
 
       {hasOpenedRecordings && (
         <Suspense fallback={null}>
