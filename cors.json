@@ -4,7 +4,9 @@
       "http://localhost:5173",
       "https://localhost:5173",
       "https://epub-speed-reader-82342.web.app",
-      "https://epub-speed-reader-82342.firebaseapp.com"
+      "https://epub-speed-reader-82342.firebaseapp.com",
+      "https://epub-speedread.com",
+      "https://www.epub-speedread.com"
     ],
     "method": ["GET", "PUT", "POST", "DELETE", "HEAD"],
     "responseHeader": ["Content-Type", "x-goog-resumable"],
